@@ -112,6 +112,7 @@ import { TrafficAudio, type TrafficVoice } from '../audio/traffic-audio';
 import { vehiclePairContact } from '../engine/vehicle-pair-test';
 import type { CfgWheel } from '../formats/cfg';
 import { TireEffects } from './tire-effects';
+import { CollisionSparks } from './collision-sparks';
 import { VehicleAudio } from '../audio/vehicle-audio';
 import { RenderObject,type RenderAnimationState } from '../runtime/render-object';
 import type { RenderLightSettings, RenderFlareSource } from '../runtime/render-ref-native';
@@ -2781,6 +2782,9 @@ export class Viewer {
     // can be far enough from the car to make streaming appear stuck in one area.
     this.mapStreamFocus = demo.position;
     const tireEffects = crash instanceof Vehicle3D ? new TireEffects() : undefined;
+    const sparks = crash instanceof Vehicle3D ? new CollisionSparks() : undefined;
+    if (sparks) this.scene.add(sparks.group);
+    let sparkVersion = -1;
     const vehicleAudio = crash instanceof Vehicle3D && assets ? new VehicleAudio(assets, crash, audioVolumes) : undefined;
     if (tireEffects) this.scene.add(tireEffects.group);
     let last: number | undefined, lastHud = -Infinity, stopped = false, timeScale = 1, paused = false;
@@ -2798,7 +2802,7 @@ export class Viewer {
       if (java) return;
       if (!relevant.has(event.code)) return;
       event.preventDefault(); vehicleAudio?.activate(); keys.add(event.code);
-      if (event.code === 'KeyR' && !event.repeat) { if (crash) crash.reset(); else demo.reset(); tireEffects?.reset(); keys.clear(); }
+      if (event.code === 'KeyR' && !event.repeat) { if (crash) crash.reset(); else demo.reset(); tireEffects?.reset(); sparks?.reset(); keys.clear(); }
     };
     const up = (event: KeyboardEvent) => { keys.delete(event.code); };
     let mousePointer: number | undefined, mouseX = 0, mouseY = 0, orbitYaw = 0, orbitPitch = 0, cameraZoom = 1;
@@ -2879,7 +2883,10 @@ export class Viewer {
       const javaInput=java?.sample();
       let input = this.playerTrafficDriver?.input ?? javaInput ?? keyboardDrivingInput(keys);
       if(javaInput?.transmissionLocked)input={...input,...javaInput};
-      if (crash) { if (!paused) backlogTicks = this.profiler.measure('Player physics advance CPU',()=>crash instanceof Vehicle3D?this.vehiclePhysics.submit(crash,seconds*timeScale,input):crash!.advance(seconds*timeScale,input)).backlogTicks; this.profiler.measure('Vehicle render geometry CPU',()=>{ for (const view of panelViews) { const part = panelParts.get(view)!; view.update(part.matrix(), crash instanceof Vehicle3D && !crash.soft.get(part)!.activity.deforming); } }); if (crash instanceof Vehicle3D) { if (ramp) ramp.visible = crash.terrain.ramp; if (obstacle) obstacle.position.copy(new THREE.Vector3(...crash.obstacle.min).add(new THREE.Vector3(...crash.obstacle.max)).multiplyScalar(0.5)); tireEffects?.update(seconds * timeScale, crash.suspension.wheels, crash.velocity().length()); } } else demo.advance(seconds, input);
+      if (crash) { if (!paused) backlogTicks = this.profiler.measure('Player physics advance CPU',()=>crash instanceof Vehicle3D?this.vehiclePhysics.submit(crash,seconds*timeScale,input):crash!.advance(seconds*timeScale,input)).backlogTicks; this.profiler.measure('Vehicle render geometry CPU',()=>{ for (const view of panelViews) { const part = panelParts.get(view)!; view.update(part.matrix(), crash instanceof Vehicle3D && !crash.soft.get(part)!.activity.deforming); } }); if (crash instanceof Vehicle3D) { if (ramp) ramp.visible = crash.terrain.ramp; if (obstacle) obstacle.position.copy(new THREE.Vector3(...crash.obstacle.min).add(new THREE.Vector3(...crash.obstacle.max)).multiplyScalar(0.5)); tireEffects?.update(seconds * timeScale, crash.suspension.wheels, crash.velocity().length());
+          // Each physics frame's contacts throw sparks once, however often the frame is drawn.
+          if (sparks && crash.advanceVersion !== sparkVersion) { sparkVersion = crash.advanceVersion; sparks.emit(crash.sparkCues, paused ? 0 : seconds * timeScale); }
+          const terrain = crash.terrain; sparks?.update(paused ? 0 : seconds * timeScale, (x, z, y) => terrain.height(x, z, y)); } } else demo.advance(seconds, input);
       if(this.playerTrafficDriver&&!javaInput?.transmissionLocked)input=this.playerTrafficDriver.input;
       if (crash instanceof Vehicle3D && !paused) {
         for (const name of ['suspension', 'contacts', 'panels', 'other'] as const)
@@ -3007,7 +3014,7 @@ export class Viewer {
       if (java) this.controls.enabled = true;
       for (const [part, visible] of bodyPartVisibility) { const proxy = this.proxies.get(part); if (proxy) proxy.visible = visible; }
       root.world.lightMask &= ~7;
-      panelViews.forEach(v => v.dispose()); tireEffects?.dispose(); vehicleAudio?.dispose(); if(crash instanceof Vehicle3D)this.vehiclePhysics.forget(crash);this.carryVehicleRenders();crash?.dispose();
+      panelViews.forEach(v => v.dispose()); tireEffects?.dispose(); sparks?.dispose(); vehicleAudio?.dispose(); if(crash instanceof Vehicle3D)this.vehiclePhysics.forget(crash);this.carryVehicleRenders();crash?.dispose();
       chassisBounds.removeFromParent();chassisBounds.geometry.dispose();chassisBounds.material.dispose();
       for (const helper of vehicleBounds.values()) { helper.removeFromParent(); helper.geometry.dispose(); (helper.material as THREE.Material).dispose(); }
       if (obstacle) { obstacle.removeFromParent(); obstacle.geometry.dispose(); (obstacle.material as THREE.Material).dispose(); }

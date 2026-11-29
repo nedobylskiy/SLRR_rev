@@ -1,4 +1,6 @@
 import { applyAssemblyDamage, damageParts, validateVehicleDamage, type VehicleDamageState } from './vehicle-damage';
+import { MAX_SPARK_CUES, SPARK_SCRAPE_SPEED, sparkCue, type SparkCue } from './spark-cue';
+const SPARK_GROUND_NORMAL = new Vector3(0, 1, 0);
 import {REFERENCE_PHYSICS_HZ,XPBD_ITERATIONS,COLLISION_GEOMETRY_HZ,DAMAGE_SAMPLE_HZ,physicsTickBudget} from './physics-timing';
 import { Box3, Matrix4, Quaternion, Vector3 } from 'three';
 import { CarCrashDemo } from './car-crash-demo';
@@ -126,6 +128,8 @@ export class Vehicle3D extends CarCrashDemo {
   readonly timings = { panelSurfaceContacts:0,panelGround:0,nodeSteps:0,beamIterations:0,panelConstraints:0,panelContacts:0,panelUpload:0,panelIntegration:0,looseContacts:0,suspension: 0, contacts: 0, panels: 0, other: 0, panelSolve: 0, panelSurface: 0, panelSleep: 0, ticks: 0, activePanels: 0, surfaceTriangles:0,surfaceParts:0,surfaceVertices:0,surfaceBuilds:0,surfaceRefits:0,surfaceUpdates: 0 };
   readonly body: RigidBody3D;
   collisionCue?: { speed: number; impulse: number; position: Vector3 };
+  /** Metal contacts of this physics frame for spark effects: the strongest few scrapes and hits. */
+  sparkCues: SparkCue[] = [];
   private spawn?: { position: Vector3; yaw: number };
   readonly suspension: Suspension3D;
   readonly soft = new Map<EnginePart, SoftBodyPart>();
@@ -402,6 +406,7 @@ export class Vehicle3D extends CarCrashDemo {
     this.damageImpact(impulse,point,otherBounds,frame,frame);
     this.impactSpeed=Math.max(this.impactSpeed,closingSpeed);
     this.recordCollision(impulse,point,closingSpeed);
+    if(impulse.lengthSq()>0)this.recordSpark(point,impulse.clone().normalize(),this.body.pointVelocity(point),closingSpeed);
   }
   override reset(speed = 0) {
     this.telemetry?.stop('vehicle_reset');
@@ -536,6 +541,8 @@ export class Vehicle3D extends CarCrashDemo {
         else {
           const relative = body.pointVelocity(point);
           speed = Math.max(speed, -relative.dot(normal));
+          // A loose part dragging over the road throws sparks.
+          this.recordSpark(point, normal, relative, Math.max(0, -relative.dot(normal)));
           groundImpulse += body.contact(point, normal, depth, 0.18, 0.6, false).length();
           if (!ground || depth > ground.depth) ground = { point, normal, depth };
         }
@@ -610,9 +617,19 @@ export class Vehicle3D extends CarCrashDemo {
     if (!this.collisionCue || speed * magnitude > this.collisionCue.speed * this.collisionCue.impulse)
       this.collisionCue = { speed, impulse: magnitude, position: position.clone() };
   }
+  private recordSpark(point: Vector3, normal: Vector3, pointVelocity: Vector3, closing: number) {
+    const cue = sparkCue(point, normal, pointVelocity, closing);
+    if (!cue) return;
+    const cues = this.sparkCues;
+    if (cues.length < MAX_SPARK_CUES) { cues.push(cue); return; }
+    let weakest = 0;
+    for (let i = 1; i < cues.length; i++) if (cues[i].strength < cues[weakest].strength) weakest = i;
+    if (cue.strength > cues[weakest].strength) cues[weakest] = cue;
+  }
   controlInput?: (dt:number)=>DrivingInput;
   beginPhysicsFrame(){
     this.collisionCue = undefined;
+    this.sparkCues = [];
     this.advanceVersion++;
     this.profileFrame=this.telemetry.status.recording;
     this.panelWork.clear();
@@ -641,9 +658,12 @@ export class Vehicle3D extends CarCrashDemo {
       for (let iteration = 0; iteration < 4; iteration++) {
         for (const p of this.body.corners()) {
           const height = this.terrain.height(p.x, p.z, p.y); if (p.y < height) {
-            const speed = Math.max(0, -this.body.pointVelocity(p).dot(this.terrain.normal(p.x, p.z, p.y)));
-            const j = this.body.contact(p, this.terrain.normal(p.x, p.z, p.y), height - p.y, 0.12);
+            const normal = this.terrain.normal(p.x, p.z, p.y), pointVelocity = this.body.pointVelocity(p);
+            const speed = Math.max(0, -pointVelocity.dot(normal));
+            const j = this.body.contact(p, normal, height - p.y, 0.12);
             this.recordCollision(j, p, speed);
+            // A chassis corner on the ground is the body scraping the road.
+            if (iteration === 0) this.recordSpark(p, normal, pointVelocity, speed);
             // Coarse chassis corners also resolve routine contact with uneven terrain.
             // Only a genuinely hard landing should transfer that correction into body deformation.
             if (speed > 8 && j.length() > this.body.mass * 0.5)
@@ -653,7 +673,8 @@ export class Vehicle3D extends CarCrashDemo {
           // a curb below the chassis is wheel support, not a bumper collision.
           const wall = this.mapCollision?.contact(p, 0.2, false, 0.02);
           if (wall) {
-            const speed = Math.max(0, -this.body.pointVelocity(wall.point).dot(wall.normal));
+            const pointVelocity = this.body.pointVelocity(wall.point), speed = Math.max(0, -pointVelocity.dot(wall.normal));
+            if (iteration === 0) this.recordSpark(wall.point, wall.normal, pointVelocity, speed);
             const j=this.body.contact(wall.point, wall.normal, wall.depth, 0.18);
             this.recordCollision(j, wall.point, speed);
             this.impactSpeed=Math.max(this.impactSpeed,speed);
@@ -663,7 +684,8 @@ export class Vehicle3D extends CarCrashDemo {
         }
         const mapBody = this.mapCollision?.bodyContact(this.body);
         if (mapBody) {
-          const speed = Math.max(0, -this.body.pointVelocity(mapBody.point).dot(mapBody.normal));
+          const pointVelocity = this.body.pointVelocity(mapBody.point), speed = Math.max(0, -pointVelocity.dot(mapBody.normal));
+          if (iteration === 0) this.recordSpark(mapBody.point, mapBody.normal, pointVelocity, speed);
           const j = this.body.contact(mapBody.point, mapBody.normal, mapBody.depth, 0.22);
           this.recordCollision(j, mapBody.point, speed);
           this.impactSpeed = Math.max(this.impactSpeed, speed);
@@ -672,7 +694,9 @@ export class Vehicle3D extends CarCrashDemo {
         }
         const c = boxContact(this.body, obstacle);
         if (c) {
-          const speed = Math.max(0, -this.body.pointVelocity(c.point).dot(c.normal)), j = this.body.contact(c.point, c.normal, c.depth, 0.22);
+          const pointVelocity = this.body.pointVelocity(c.point), speed = Math.max(0, -pointVelocity.dot(c.normal));
+          if (iteration === 0) this.recordSpark(c.point, c.normal, pointVelocity, speed);
+          const j = this.body.contact(c.point, c.normal, c.depth, 0.22);
           this.recordCollision(j, c.point, speed);
           this.impactSpeed = Math.max(this.impactSpeed, speed); this.reboundSpeed = Math.max(this.reboundSpeed, this.body.velocity.length());
           this.damageImpact(j, c.point, obstacle, predicted, previous);
@@ -730,6 +754,9 @@ export class Vehicle3D extends CarCrashDemo {
         if(this.profileFrame){const p=s.panel.profile;this.timings.nodeSteps+=s.panel.positions.length/3*p.steps;this.timings.beamIterations+=s.panel.beams.length*p.beamPasses;this.timings.panelConstraints+=p.constraints;this.timings.panelContacts+=p.contacts;this.timings.panelUpload+=p.upload;this.timings.panelIntegration+=p.integration;this.timings.panelSurfaceContacts+=p.surfaceMs;this.timings.panelGround+=p.groundMs;}
         if (attached) this.surfaceDirty = true;
         this.timings.panelSolve += performance.now() - solveStart;
+        // A panel scraping the road (a hanging bumper, a loose door) throws sparks.
+        const slide = s.panel.groundSlide(SPARK_SCRAPE_SPEED);
+        if (slide) this.recordSpark(new Vector3(...slide.point), SPARK_GROUND_NORMAL, new Vector3(...slide.velocity), 0);
         if (attached && s.panel.collisionImpact) {
           const hit = s.panel.collisionImpact;
           this.recordCollision(Math.max(hit.impulse, this.body.mass * hit.speed * 0.25), new Vector3(...hit.point), hit.speed);

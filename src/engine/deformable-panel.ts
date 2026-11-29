@@ -261,6 +261,18 @@ export class DeformablePanel {
     for (let i = 0; i < this.velocities.length; i += 3) for (let axis = 0; axis < 3; axis++) corrected[axis] += this.velocities[i + axis] / count;
     for (let i = 0; i < this.velocities.length; i += 3) for (let axis = 0; axis < 3; axis++) this.velocities[i + axis] += velocity[axis] - corrected[axis];
   }
+  /** The node sliding fastest along the ground (horizontal speed above minSpeed), for scrape
+   * effects such as sparks from a dragging bumper. Ground heights are the last step's. */
+  groundSlide(minSpeed: number): { point: Triple; velocity: Triple } | undefined {
+    const p = this.positions, v = this.velocities;
+    let best = -1, bestSpeed = minSpeed * minSpeed;
+    for (let i = 0; i < p.length; i += 3) {
+      if (p[i + 1] > this.ground[i / 3] + 0.01) continue;
+      const speed = v[i] * v[i] + v[i + 2] * v[i + 2];
+      if (speed > bestSpeed) { bestSpeed = speed; best = i; }
+    }
+    return best < 0 ? undefined : { point: [p[best], p[best + 1], p[best + 2]], velocity: [v[best], v[best + 1], v[best + 2]] };
+  }
   advance(seconds: number) {
     if(this.profiling)Object.assign(this.profile,{constraints:0,contacts:0,upload:0,integration:0,steps:0,beamPasses:0,surfaceMs:0,groundMs:0});
     return this.clock.advance(seconds, (_, dt) => this.step(dt));
