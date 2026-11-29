@@ -317,7 +317,9 @@ test('a timer can open an asynchronous dialog while later timer events keep flow
   const jvm = new SlrrJvm({resolveImport:()=>({path:'Timer.java',source:timerSource})});
   let close!:()=>void, opened!:()=>void;
   const shown=new Promise<void>(resolve=>{opened=resolve;});
-  jvm.natives.registerAsync('demo.Dialog','display',[],()=>new Promise(resolve=>{
+  // Like the original Dialog.display(), which blocks in Object.wait(): waiting yields the handler's turn.
+  jvm.natives.registerAsync('demo.Dialog','display',[],({continuation})=>new Promise(resolve=>{
+    continuation?.yield();
     close=()=>resolve(jv('void',undefined));opened();
   }));
   const errors:string[]=[];
@@ -354,7 +356,8 @@ test('cooperative input dispatch keeps delivering events while a Java dialog wai
   const jvm = new SlrrJvm({ resolveImport: ({ className }) => className.startsWith('demo.')
     ? { path: 'Dialog.java', source: dialogSource } : null });
   const pending: Array<() => void> = [];
-  jvm.natives.registerAsync('demo.Pause', 'waitForClick', [], () => new Promise(resolve => {
+  jvm.natives.registerAsync('demo.Pause', 'waitForClick', [], ({ continuation }) => new Promise(resolve => {
+    continuation?.yield();
     pending.push(() => resolve(jv('void', undefined)));
   }));
   const errors: string[] = [];
@@ -379,4 +382,38 @@ test('cooperative input dispatch keeps delivering events while a Java dialog wai
   }
   assert.equal(jvm.get(handler, 'finished').value, 2);
   assert.deepEqual(errors, []);
+});
+
+test('cooperative handlers take turns, so a later event cannot change a vector mid-loop', async () => {
+  const source = `package demo;
+    class Host { static native void step(); }
+    class Handler {
+      int[] items = new int[3]; int count = 3; int seen; int missing; int removed;
+      void handleEvent(Object source, int type, int value) {
+        if(value == 1) {
+          int i = count - 1;
+          while(i >= 0) { Host.step(); if(i >= count) missing++; else seen++; i--; }
+        } else { count--; removed++; }
+      }
+    }`;
+  const jvm = new SlrrJvm({resolveImport:()=>({path:'Handler.java',source})});
+  // A plain async native: it pauses the handler at an await but does not block it.
+  jvm.natives.registerAsync('demo.Host','step',[],()=>new Promise(resolve=>setTimeout(()=>resolve(jv('void',undefined)),1)));
+  const errors:string[]=[];
+  const gameTypes=new GameTypeNative(jvm,event=>{if(event.level==='error')errors.push(event.message);});
+  try {
+    await jvm.loadClass('demo.Handler');
+    const handler=await jvm.constructAsync('demo.Handler',[]);
+    jvm.natives.invoke('java.lang.GameType','createNativeInstance',handler,[]);
+    jvm.natives.invoke('java.lang.GameType','setEventMask',handler,[jv('int',EVENT_TIME)]);
+    gameTypes.queueIntEvent(handler,jv('GameRef',null),EVENT_TIME,1);
+    gameTypes.dispatchQueuedEventsCooperative();
+    gameTypes.queueIntEvent(handler,jv('GameRef',null),EVENT_TIME,2);
+    gameTypes.dispatchQueuedEventsCooperative();
+    await new Promise(resolve=>setTimeout(resolve,50));
+    assert.equal(jvm.get(handler,'seen').value,3);
+    assert.equal(jvm.get(handler,'missing').value,0,'the removal waits for the loop to finish');
+    assert.equal(jvm.get(handler,'removed').value,1);
+    assert.deepEqual(errors,[]);
+  } finally { gameTypes.dispose(); }
 });

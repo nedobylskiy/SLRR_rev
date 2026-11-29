@@ -1,4 +1,4 @@
-import { jv, type JavaObject, type JavaValue, type SlrrJvm } from 'slrr-jvm';
+import { jv, type JavaContinuation, type JavaObject, type JavaValue, type SlrrJvm } from 'slrr-jvm';
 import { GameObject, type OrientationState, type Vector3State } from './game-object';
 import { ResourceObject } from './resource-object';
 import { RenderObject } from './render-object';
@@ -81,6 +81,8 @@ export class GameTypeNative {
   private readonly callbacks = new Map<JavaObject, Set<number>>();
   private animatingCallbacks = false;
   private dispatchingEvents = false;
+  /** Settles when the running cooperative handler returns or blocks in wait()/sleep(). */
+  private handlerTurn?: Promise<void>;
   private commandHandler?: (receiver: JavaValue, command: string) => void | Promise<void>;
   private partCompatibilityReader?: (receiver: JavaValue, target: JavaValue, installable: boolean) => Promise<number>;
   private axisReader?: (receiver: JavaValue, axis: number) => number;
@@ -913,16 +915,34 @@ export class GameTypeNative {
         const event = this.pendingEvents.shift()!;
         const node = this.get(event.receiver);
         if (!node?.acceptsEvent(event.type)) continue;
-        void this.jvm.invokeAsync(event.receiver, event.method ?? 'handleEvent', event.arguments).catch(error => {
-          this.report({ level: 'error', message: `${errorContext}: ${error instanceof Error ? error.message : String(error)}` });
-        });
+        this.takeHandlerTurn(continuation => this.jvm.callAsync(event.receiver, event.method ?? 'handleEvent', event.arguments, undefined, continuation),
+          error => this.report({ level: 'error', message: `${errorContext}: ${error instanceof Error ? error.message : String(error)}` }));
         count++;
       }
       return count;
     } finally { this.dispatchingEvents = false; }
   }
 
+  /** The original engine runs one event handler at a time. An async handler here
+   * pauses at every await, so a second handler started meanwhile could change
+   * shared state mid-loop (City removing an opponent from opponentCars while
+   * its timer iterates the vector). Handlers therefore take turns: the next one
+   * starts when the previous returns, or when it blocks in wait()/sleep() (a
+   * modal dialog), where the original also kept processing events. */
+  private takeHandlerTurn(run: (continuation: JavaContinuation) => Promise<unknown>, failed: (error: unknown) => void): void {
+    const begin = () => {
+      let release!: () => void;
+      const ready = new Promise<void>(resolve => { release = resolve; });
+      run({ ready, yield: () => release() }).catch(failed).finally(() => release());
+      return ready;
+    };
+    const turn = this.handlerTurn ? this.handlerTurn.then(begin) : begin();
+    this.handlerTurn = turn;
+    void turn.then(() => { if (this.handlerTurn === turn) this.handlerTurn = undefined; });
+  }
+
   dispose(): void {
+    this.handlerTurn = undefined;
     this.clonedResources.clear();
     for (const object of this.timers.keys()) this.cancelTimers(object);
     this.pendingEvents.length = 0;
