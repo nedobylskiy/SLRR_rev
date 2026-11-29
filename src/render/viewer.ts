@@ -53,6 +53,7 @@ import { cfgRenderVisible, applyCfgRenderChannels, drivingLightMask, isNightTime
 import { createVehicleFlare } from './vehicle-flare';
 import { trafficLampDefinitions, createTrafficLamps, type TrafficLamp } from './traffic-lamps';
 import { createVehicleBeam, createHeadlightCameraFlare } from './vehicle-beam';
+import { conformLightPool, createLightPool, ownLightPool } from './light-pool';
 import { linkedRenderPose } from '../engine/linked-render';
 import { selectLinkedRule } from '../engine/linked-slots';
 import { defaultSuspensionDebug, suspensionDebugMatrix, suspensionCorner, debugRotation, rearArmAdjustment, type SuspensionDebugSettings } from './suspension-debug';
@@ -142,8 +143,8 @@ import {lodReach} from './lod-distance';
 import {PostProcessing} from './post-processing';
 import type {PostFxSettings} from './post-fx-settings';
 
-type TrafficTemplate={group:THREE.Group;bounds:THREE.Box3;height:number;mass:number;wheels:CfgWheel[];lamps:TrafficLamp[];panels:RivalPanelDefinition[]};
-type TrafficTestCar={ model:TrafficModel;java?:TrafficStreamHandle;active:boolean;placed?:boolean;lod:TrafficVehicleLod;car:RoadTrafficCar;bot:Bot;vehicle:TrafficVehicle;damage:TrafficDamageView|RivalPanelView;lamps:Awaited<ReturnType<typeof createTrafficLamps>>;voice?:TrafficVoice;group:THREE.Group;wheels:{mount:THREE.Group;rotor:THREE.Group}[] };
+type TrafficTemplate={group:THREE.Group;bounds:THREE.Box3;height:number;mass:number;wheels:CfgWheel[];lamps:TrafficLamp[];panels:RivalPanelDefinition[];pool?:THREE.Mesh};
+type TrafficTestCar={ model:TrafficModel;java?:TrafficStreamHandle;active:boolean;placed?:boolean;lod:TrafficVehicleLod;car:RoadTrafficCar;bot:Bot;vehicle:TrafficVehicle;damage:TrafficDamageView|RivalPanelView;lamps:Awaited<ReturnType<typeof createTrafficLamps>>;pool?:{mesh:THREE.Mesh;at:THREE.Vector3;forward:THREE.Vector3};voice?:TrafficVoice;group:THREE.Group;wheels:{mount:THREE.Group;rotor:THREE.Group}[] };
 
 export interface MapFogSettings { color: number; near: number; far: number }
 const DEFAULT_MAP_FOG: MapFogSettings = { color: 0x8295a3, near: 260, far: 900 };
@@ -1339,7 +1340,17 @@ export class Viewer {
     test.group.visible=shown;
     if(!shown)test.group.removeFromParent();else if(!test.group.parent)this.scene.add(test.group);
   }
-  private disposeTrafficCar(test:TrafficTestCar){this.vehicleLod.untrack(test.group);test.java?.remove();test.java=undefined;test.voice?.dispose();test.lamps.dispose();test.damage.dispose();test.group.removeFromParent();}
+  /** Bend a lit headlight pool over the road ahead; skipped while it is hidden, far away or the car has barely moved. */
+  private drapeTrafficPool(pool:NonNullable<TrafficTestCar['pool']>,group:THREE.Group,terrain:TrafficVehicle['terrain']){
+    if(!pool.mesh.visible||!group.parent)return;
+    const at=new THREE.Vector3().setFromMatrixPosition(group.matrix);
+    if(at.distanceToSquared(this.camera.position)>160*160)return;
+    const forward=new THREE.Vector3(0,0,-1).transformDirection(group.matrix);
+    if(at.distanceToSquared(pool.at)<.3*.3&&forward.dot(pool.forward)>.9995)return;
+    pool.at.copy(at);pool.forward.copy(forward);
+    conformLightPool(pool.mesh,group.matrix,(x,z,reference)=>terrain.height(x,z,reference));
+  }
+  private disposeTrafficCar(test:TrafficTestCar){this.vehicleLod.untrack(test.group);test.java?.remove();test.java=undefined;test.voice?.dispose();test.lamps.dispose();test.pool?.mesh.geometry.dispose();test.damage.dispose();test.group.removeFromParent();}
   async setTrafficPairEnabled(enabled:boolean){await this.setTrafficCount(enabled?2:1);}
   private trafficTemplate(assets:Assets,key:TrafficModel=DEFAULT_TRAFFIC_MODELS[0]):Promise<TrafficTemplate>{
     let cache=this.trafficTemplates.get(assets);if(!cache){cache=new Map();this.trafficTemplates.set(assets,cache);}
@@ -1388,7 +1399,10 @@ export class Viewer {
         const lamps=await trafficLampDefinitions(built.world,assets);
         // Cars stay hidden until they wake; compile their programs meanwhile instead of on the first visible frame.
         void this.warmShaders([group]);
-        const result={group,bounds,height:-new THREE.Box3().setFromObject(group).min.y,mass:Math.max(800,[...built.world.parts.values()].reduce((sum,part)=>sum+part.definition.config.bodies.reduce((s,b)=>s+b.mass,0),0)),wheels,lamps,panels};group=undefined;return result;
+        const height=-new THREE.Box3().setFromObject(group).min.y;
+        // Headlight light on the road: a projected beam pattern instead of a scene light per car.
+        const pool=await createLightPool(lamps,-height,assets).catch(error=>{console.warn(`Traffic light pool ${identity}: ${String(error)}`);return undefined;});
+        const result={group,bounds,height,pool,mass:Math.max(800,[...built.world.parts.values()].reduce((sum,part)=>sum+part.definition.config.bodies.reduce((s,b)=>s+b.mass,0),0)),wheels,lamps,panels};group=undefined;return result;
       }finally{built.world.dispose();if(group)this.disposeGroup(group);}
     })();
     cache.set(identity,pending);pending.catch(()=>{if(cache!.get(identity)===pending)cache!.delete(identity);});return pending;
@@ -1435,6 +1449,7 @@ export class Viewer {
         const route=new RoadTrafficCar(roads.network,this.trafficFocus());
         const lamps=await createTrafficLamps(template.lamps,source.assets);
         if(!current()){lamps.dispose();return;}
+        const poolMesh=template.pool&&ownLightPool(template.pool);if(poolMesh)lamps.group.add(poolMesh);
         // Track before lamps join the car: lamp glows are not surfaces to simplify.
         const group=template.group.clone(true);this.vehicleLod.track(group);group.matrixAutoUpdate=false;group.add(lamps.group);
         const vehicle=new TrafficVehicle(template.bounds.clone(),template.mass,template.wheels,source.terrain,source.collision);
@@ -1444,7 +1459,7 @@ export class Viewer {
         if(damage instanceof RivalPanelView)vehicle.panelImpact=(impulse,point,closing)=>damage.physics.hit(impulse,point,closing,vehicle.body.mass);
         const wheels=template.wheels.map((_,i)=>{const mount=group.getObjectByName(`Traffic wheel ${i}`) as THREE.Group;return {mount,rotor:mount.children[0] as THREE.Group};});
         group.name=`Traffic ${model.pack.split('/').at(-1)} ${index+1}`;group.visible=false;
-        staged.push({model,active:false,lod,car:route,bot,vehicle,damage,lamps,group,wheels});
+        staged.push({model,active:false,lod,car:route,bot,vehicle,damage,lamps,group,wheels,...(poolMesh?{pool:{mesh:poolMesh,at:new THREE.Vector3(Infinity,0,0),forward:new THREE.Vector3()}}:{})});
       }
       this.trafficCars.push(...staged);
       this.trafficControl=control;
@@ -1574,6 +1589,7 @@ export class Viewer {
       const forward=new THREE.Vector3(0,0,-1).applyQuaternion(test.vehicle.body.orientation);
       test.lamps.update(drivingLightMask(0,(test.bot.input.brakeAxis??0)>.05,test.bot.input.throttle<0,true,time),test.vehicle.wheels[0]?.steer??0,test.vehicle.body.velocity.dot(forward),now/1000);
       test.group.matrix.multiplyMatrices(extrapolationMatrix(test.vehicle.body,trafficLead,trafficCarry),test.vehicle.body.matrix());test.group.matrixWorldNeedsUpdate=true;
+      if(test.pool)this.drapeTrafficPool(test.pool,test.group,test.vehicle.terrain);
       test.vehicle.wheels.forEach((wheel,i)=>{test.wheels[i].mount.matrix.setPosition(wheel.center);test.wheels[i].mount.matrixWorldNeedsUpdate=true;test.wheels[i].rotor.rotation.set(-wheel.spin*(test.wheels[i].mount.userData.spinSign??1),wheel.steer,0,'YXZ');});
       test.java?.sync({position:test.vehicle.body.position,yaw:Math.atan2(-forward.x,-forward.z),velocity:test.vehicle.body.velocity});
       if(test.damage instanceof RivalPanelView){const started=performance.now();test.damage.update(panelDt,now);rivalPanelCpu+=performance.now()-started;}else test.damage.update();
@@ -1656,7 +1672,7 @@ export class Viewer {
   }
   dispose() {
     this.container.removeEventListener('pointerdown',this.trafficAudioStart,true);document.removeEventListener('keydown',this.trafficAudioStart,true);document.removeEventListener('visibilitychange',this.ambienceVisibility);this.stopTrafficTest();this.trafficAudio?.dispose();
-    for(const cache of this.trafficTemplates.values())for(const pending of cache.values())void pending.then(template=>this.disposeGroup(template.group)).catch(()=>{});this.trafficTemplates.clear();
+    for(const cache of this.trafficTemplates.values())for(const pending of cache.values())void pending.then(template=>{this.disposeGroup(template.group);template.pool?.geometry.dispose();(template.pool?.material as THREE.Material|undefined)?.dispose();}).catch(()=>{});this.trafficTemplates.clear();
     this.vehicleLod.dispose();this.vehicleLodRefresh();this.lodLibrary.dispose();
     this.profiler.dispose();this.gpuOcclusion.dispose();
     this.environmentRevision++;
