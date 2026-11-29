@@ -139,6 +139,8 @@ import {createTrafficSignals} from './traffic-signals';
 import {LodLibrary} from './lod-library';
 import {ObjectLod} from './object-lod';
 import {lodReach} from './lod-distance';
+import {PostProcessing} from './post-processing';
+import type {PostFxSettings} from './post-fx-settings';
 
 type TrafficTemplate={group:THREE.Group;bounds:THREE.Box3;height:number;mass:number;wheels:CfgWheel[];lamps:TrafficLamp[];panels:RivalPanelDefinition[]};
 type TrafficTestCar={ model:TrafficModel;java?:TrafficStreamHandle;active:boolean;placed?:boolean;lod:TrafficVehicleLod;car:RoadTrafficCar;bot:Bot;vehicle:TrafficVehicle;damage:TrafficDamageView|RivalPanelView;lamps:Awaited<ReturnType<typeof createTrafficLamps>>;voice?:TrafficVoice;group:THREE.Group;wheels:{mount:THREE.Group;rotor:THREE.Group}[] };
@@ -492,6 +494,9 @@ export class Viewer {
   private readonly reflectionUniforms: VehicleReflectionUniforms = {
     environment: { value: null }, available: { value: 0 }, dynamic: { value: 0 },
   };
+  private postFx!: PostProcessing;
+  /** Bloom, light balance and exposure for the main view; all off draws straight to the canvas. */
+  setPostProcessing(settings: PostFxSettings) { this.postFx.setSettings(settings); }
   setRealReflectionsEnabled(enabled: boolean) {
     this.vehicleReflections.enabled = enabled; this.reflectionUniforms.dynamic.value = enabled ? 1 : 0;
     if (!enabled) this.vehicleReflections.reset();
@@ -737,6 +742,7 @@ export class Viewer {
     this.graphicsDiagnostics=new GraphicsDiagnostics(this.renderer,this.profiler);
     this.rayOcclusion=new MapRaycastOcclusion(this.renderer);
     this.gpuOcclusion=new MapGpuOcclusion(this.renderer);
+    this.postFx=new PostProcessing(this.renderer);
     // Off by default: on Chrome/ANGLE (D3D11) getBufferSubData is a synchronous round trip to the GPU process
     // even after both fences signal. It measured 20–45 ms whenever that process was busy presenting, once per
     // interval, while the city route drew no faster with the verdicts applied.
@@ -914,7 +920,7 @@ export class Viewer {
       })),this.inspection.enabled&&this.inspectResident);
       this.profiler.measure('GPU occlusion CPU',()=>this.graphicsDiagnostics.pass('GPU occlusion',()=>this.gpuOcclusion.prepare(this.camera,this.staticMapRoot,this.geometryCutoff||this.inspection.enabled&&this.inspectResident||this.rayOcclusion.enabled,this.mapStream?.revision??0,this.mapStream?.consumeOcclusionChanges())));
       this.profiler.measure('Render CPU', () => this.graphicsDiagnostics.pass('Main color',()=>
-        this.gpuOcclusion.renderMain(()=>this.rayOcclusion.renderMain(this.inspection.enabled&&this.inspectResident,()=>this.renderer.render(this.scene,renderCamera),this.earlyMapCulling?this.staticMapRoot:undefined))));
+        this.gpuOcclusion.renderMain(()=>this.rayOcclusion.renderMain(this.inspection.enabled&&this.inspectResident,()=>this.postFx.render(this.scene,renderCamera),this.earlyMapCulling?this.staticMapRoot:undefined))));
       this.profiler.measure('GPU occlusion debug CPU',()=>this.gpuOcclusion.renderDebug(renderCamera));
       this.profiler.endGpu();
       this.profiler.measure('GPU occlusion CPU',()=>this.gpuOcclusion.endFrame());
@@ -1660,7 +1666,7 @@ export class Viewer {
     this.scene.traverse(object => {
       if (object instanceof THREE.GridHelper) { object.geometry.dispose(); const materials = Array.isArray(object.material) ? object.material : [object.material]; materials.forEach(m => m.dispose()); }
     });
-    this.renderer.dispose(); this.renderer.domElement.remove();
+    this.postFx.dispose(); this.renderer.dispose(); this.renderer.domElement.remove();
     this.ground.geometry.dispose(); this.ground.material.dispose();
   }
   async show(model: ScxModel, assets: Assets, textures: string[]): Promise<string[]> {

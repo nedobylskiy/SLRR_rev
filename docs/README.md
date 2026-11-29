@@ -14,6 +14,7 @@ Date of primary research: October 23, 2026. Object is a specific local Steam ins
 |[Maps](maps.md)|Loading built-in Test Track and support boundaries|
 |[Minimap research](minimap-research.md)|Upstream Navigator implementations, installed tiles, camera/marker behavior and implementation plan|
 |[Java traffic bridge](traffic-java-bridge.md)|Police/rival appearance notifications, live native poses, Java-owned cars and remaining pursuit work|
+|[Post-processing](post-processing.md)|Optional bloom, light balance and exposure for the main view, and where to switch them on|
 |[Music integration](music.md)|Original Java Sound calls, browser playback, and track metadata|
 | [TUFA/TREE](formats/tufa.md) |Original `.class`, constants, methods, nodes|
 |[Other formats](formats/other.md)|CFG, textures, maps, animation, unknown|

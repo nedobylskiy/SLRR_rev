@@ -1,3 +1,5 @@
+import { postFxStore, type PostFxStore } from './post-fx-settings';
+
 /** Where on-screen buttons send keys: InputNative, as if typed on a keyboard. */
 export interface TouchKeySink {
   setKeyboardCode(code: string, pressed: boolean, character?: number, repeat?: boolean): void;
@@ -97,8 +99,10 @@ export class TouchToolbar {
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private placement: ToolbarPlacement;
   private grip?: { id: number; x: number; y: number; left: number; top: number; dragged: boolean };
+  private unsubscribePostFx?: () => void;
 
-  constructor(private readonly container: HTMLElement, private readonly sink: TouchKeySink, private readonly storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = globalThis.localStorage) {
+  constructor(private readonly container: HTMLElement, private readonly sink: TouchKeySink, private readonly storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = globalThis.localStorage,
+    private readonly postFx: PostFxStore = postFxStore()) {
     this.root.className = 'touch-toolbar';
     this.root.innerHTML = `<button type="button" data-action="grip" class="touch-grip" aria-label="Move or hide the buttons">${icon('grip')}</button>
       <button type="button" data-action="keyboard" aria-label="Keyboard">${icon('keyboard')}</button>
@@ -116,6 +120,7 @@ export class TouchToolbar {
       <label>Controls opacity <output></output><input type="range" min="20" max="100" step="5" data-setting="opacity"></label>
       <div class="touch-settings-row"><span>Camera</span>${CAMERA_VIEWS.map((view, i) => `<button type="button" data-camera="${i}">${view.label}</button>`).join('')}</div>
       <label class="touch-settings-check"><input type="checkbox" data-setting="volume"> Volume buttons shift gears while driving (down to reverse)</label>
+      <div class="touch-settings-row"><span>Graphics</span><label class="touch-settings-check"><input type="checkbox" data-setting="bloom"> Bloom</label><label class="touch-settings-check"><input type="checkbox" data-setting="balance"> Light balance</label></div>
       <div class="touch-settings-row"><span>Buttons: drag the grip to move them, tap it to hide them at the edge</span><button type="button" data-action="reset-place">Reset position</button></div>
       <button type="button" data-action="close">Close</button></div>`;
     this.root.append(this.field);
@@ -143,6 +148,10 @@ export class TouchToolbar {
     this.field.addEventListener('keydown', this.onImeKey);
     window.slrrHardwareKey = this.hardwareKey;
     this.syncVolumeBridge();
+    this.unsubscribePostFx = this.postFx.subscribe(settings => {
+      (this.panel.querySelector('[data-setting="bloom"]') as HTMLInputElement).checked = settings.bloom;
+      (this.panel.querySelector('[data-setting="balance"]') as HTMLInputElement).checked = settings.balance;
+    });
   }
 
   /** Driving shows the camera button and enables volume-key gear shifting. */
@@ -274,6 +283,7 @@ export class TouchToolbar {
       this.storage?.setItem(VOLUME_KEY, input.checked ? '1' : '0');
       this.syncVolumeBridge();
     }
+    if (input.dataset.setting === 'bloom' || input.dataset.setting === 'balance') this.postFx.update({ [input.dataset.setting]: input.checked });
   };
 
   /** Focusing a text field is what raises the system keyboard on a phone. */
@@ -306,6 +316,6 @@ export class TouchToolbar {
     if (window.slrrHardwareKey === this.hardwareKey) window.slrrHardwareKey = undefined;
     this.driving = false; this.syncVolumeBridge();
     window.removeEventListener('resize', this.applyPlacement);
-    this.root.remove(); this.panel.remove();
+    this.unsubscribePostFx?.(); this.root.remove(); this.panel.remove();
   }
 }
