@@ -14,6 +14,18 @@ export class RigidBody3D {
   inverseWorld(v: Vector3) { return v.clone().applyQuaternion(this.orientation.clone().invert()).multiply(this.inverseInertia).applyQuaternion(this.orientation); }
   get omega() { return this.inverseWorld(this.momentum); }
   setAngularVelocity(v: Vector3) { this.momentum.copy(v).applyQuaternion(this.orientation.clone().invert()); this.momentum.set(this.momentum.x / this.inverseInertia.x, this.momentum.y / this.inverseInertia.y, this.momentum.z / this.inverseInertia.z).applyQuaternion(this.orientation); }
+  /** Positional correction of one contact point by `depth` along `normal`, split between
+   * translation and rotation by the body's mass and inertia at that point (no velocity change).
+   * A wheel bump stop on a curb therefore tips the nose up instead of lifting the whole car. */
+  pushOut(point: Vector3, normal: Vector3, depth: number) {
+    if (!(depth > 0)) return;
+    const r = point.clone().sub(this.position), turn = this.inverseWorld(new Vector3().crossVectors(r, normal));
+    const lambda = depth / (1 / this.mass + normal.dot(new Vector3().crossVectors(turn, r)));
+    this.position.addScaledVector(normal, lambda / this.mass);
+    turn.multiplyScalar(lambda);
+    const angle = turn.length();
+    if (angle > 1e-12) this.orientation.premultiply(new Quaternion().setFromAxisAngle(turn.normalize(), angle)).normalize();
+  }
   pointVelocity(point: Vector3) { return this.velocity.clone().add(new Vector3().crossVectors(this.omega, point.clone().sub(this.position))); }
   matrix() { return new Matrix4().compose(this.position, this.orientation, new Vector3(1, 1, 1)).multiply(new Matrix4().makeTranslation(-this.center.x, -this.center.y, -this.center.z)); }
   setFrame(frame: Matrix4) { frame.decompose(new Vector3(), this.orientation, new Vector3()); this.position.copy(this.center).applyMatrix4(frame); this.velocity.set(0, 0, 0); this.momentum.set(0, 0, 0); this.force.set(0, 0, 0); this.torque.set(0, 0, 0); }
@@ -60,13 +72,15 @@ export class RigidBody3D {
 }
 
 /** OBB / static AABB SAT including all cross axes; returns the minimum translation and contact patch centre. */
-export function boxContact(body: RigidBody3D, obstacle: Box3) {
-  return orientedBoxContact(body, new Matrix4().setPosition(obstacle.getCenter(new Vector3())), obstacle.getSize(new Vector3()).multiplyScalar(0.5));
+export function boxContact(body: RigidBody3D, obstacle: Box3, vertices?: readonly Vector3[]) {
+  return orientedBoxContact(body, new Matrix4().setPosition(obstacle.getCenter(new Vector3())), obstacle.getSize(new Vector3()).multiplyScalar(0.5), vertices);
 }
 
-/** Full chassis OBB against a CFG body, including narrow obstacles between chassis corners. */
-export function orientedBoxContact(body: RigidBody3D, matrix: Matrix4, half: Vector3) {
-  const vertices = body.corners(), center = new Vector3().setFromMatrixPosition(matrix);
+/** Convex body shape (by default the chassis box corners; a car passes the vertices of its
+ * physical hulls) against a box, by SAT over the box axes, the body axes and their cross
+ * products, so narrow obstacles between the body's vertices are still found. */
+export function orientedBoxContact(body: RigidBody3D, matrix: Matrix4, half: Vector3, vertices: readonly Vector3[] = body.corners()) {
+  const center = new Vector3().setFromMatrixPosition(matrix);
   const rotation = new Quaternion(); matrix.decompose(new Vector3(), rotation, new Vector3());
   const local = [new Vector3(1, 0, 0), new Vector3(0, 1, 0), new Vector3(0, 0, 1)].map(v => v.applyQuaternion(body.orientation));
   const world = [new Vector3(1, 0, 0), new Vector3(0, 1, 0), new Vector3(0, 0, 1)].map(v => v.applyQuaternion(rotation)), axes = [...world, ...local];

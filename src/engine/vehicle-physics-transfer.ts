@@ -54,7 +54,7 @@ export function capturePhysicsCar(car:Vehicle3D){
     soft:[...car.soft.values()].map(s=>({id:s.part.id,panel:packFields(s.panel,panelFields),tick:s.panel.clock.tick,pending:s.panel.clock.pendingSeconds,beams:beamState(s.panel),mounts:mountState(s.panel),activity:packFields(s.activity,activityFields),free:s.activity.freeBody?packFields(s.activity.freeBody):undefined})),
     rigid:[...car.rigid.values()].map(r=>({id:r.part.id,body:packFields(r.body),previous:packPhysics(r.previous),peakForce:r.peakForce})),
     suspension:packFields(car.suspension,['steer','wheels']),mechanics:car.suspension.mechanics?packFields(car.suspension.mechanics):undefined,
-    timings:{...car.timings},contactProfile:{...car.contactProfile},work:[...car.panelWork].map(([p,v])=>[p.id,v] as const),cue:packPhysics(car.collisionCue)};
+    timings:{...car.timings},contactProfile:{...car.contactProfile},work:[...car.panelWork].map(([p,v])=>[p.id,v] as const),cue:packPhysics(car.collisionCue),sparks:packPhysics(car.sparkCues)};
 }
 export type PhysicsCarSnapshot=ReturnType<typeof capturePhysicsCar>;
 export function applyPhysicsCar(car:Vehicle3D,state:PhysicsCarSnapshot){
@@ -68,7 +68,7 @@ export function applyPhysicsCar(car:Vehicle3D,state:PhysicsCarSnapshot){
   }
   for(const row of state.rigid){const r=car.rigid.get(parts.get(row.id)!)!;applyFields(r.body,row.body);r.previous.copy(unpackPhysics(row.previous));r.peakForce=row.peakForce;}
   applyFields(car.suspension,state.suspension);if(state.mechanics&&car.suspension.mechanics)applyFields(car.suspension.mechanics,state.mechanics);
-  Object.assign(car.timings,state.timings);Object.assign(car.contactProfile,state.contactProfile);car.panelWork.clear();for(const [id,v]of state.work)car.panelWork.set(parts.get(id)!,v);car.collisionCue=unpackPhysics(state.cue);
+  Object.assign(car.timings,state.timings);Object.assign(car.contactProfile,state.contactProfile);car.panelWork.clear();for(const [id,v]of state.work)car.panelWork.set(parts.get(id)!,v);car.collisionCue=unpackPhysics(state.cue);car.sparkCues=unpackPhysics(state.sparks)??[];
   car.driving.position.setFromMatrixPosition(car.root.matrix());car.driving.speed=car.body.velocity.dot(new Vector3(0,0,-1).applyQuaternion(car.body.orientation));
 }
 export interface PhysicsVehicleSeed{

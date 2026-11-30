@@ -9,6 +9,7 @@ import { javaPlacementWatcher } from './runtime/java-placement';
 import { JavaCarBrake } from './runtime/java-car-brake';
 import { TouchDrivingControls, mergeTouchInput, touchControlsEnabled } from './render/touch-driving';
 import { TouchToolbar } from './render/touch-toolbar';
+import { postFxStore, type PostFxSettings } from './render/post-fx-settings';
 import { javaSceneCamera } from './runtime/java-scene-camera';
 import { JavaSceneVehicles } from './render/java-vehicles';
 import { JavaPartPreviews } from './render/java-part-previews';
@@ -1035,6 +1036,34 @@ const vertexColorsLabel = textElement('label', 'Vertex colors (experimental)'), 
 vertexColorsCheck.type = 'checkbox'; vertexColorsCheck.checked = true; vertexColorsLabel.prepend(vertexColorsCheck); mapDebugOptions.append(vertexColorsLabel);
 vertexColorsLabel.title = 'SCX vertex RGB; facade paint materials use texture alpha to preserve windows. Original blending semantics remain experimental.';
 vertexColorsCheck.onchange = () => viewer?.setVertexColorsEnabled(vertexColorsCheck.checked);
+// Post-processing: bloom, light balance and exposure. Shared with the mobile settings panel.
+const postFxOptions = textElement('div', '', 'post-fx-options');
+postFxOptions.append(textElement('strong', 'Post-processing'));
+const postFxControls: ((settings: PostFxSettings) => void)[] = [];
+const postFxCheck = (text: string, title: string, key: 'bloom' | 'balance') => {
+  const label = textElement('label', text), check = document.createElement('input');
+  check.type = 'checkbox'; label.prepend(check); label.title = title; postFxOptions.append(label);
+  check.onchange = () => postFxStore().update({ [key]: check.checked });
+  postFxControls.push(settings => { check.checked = settings[key]; });
+};
+const postFxSlider = (text: string, title: string, key: 'bloomStrength' | 'bloomThreshold' | 'bloomRadius' | 'balanceStrength' | 'exposure', min: number, max: number, step: number) => {
+  const label = textElement('label', text), input = document.createElement('input'), value = textElement('span', '');
+  Object.assign(input, { type: 'range', min: String(min), max: String(max), step: String(step) }); input.setAttribute('aria-label', text);
+  label.title = title; label.append(input, value); postFxOptions.append(label);
+  input.oninput = () => postFxStore().update({ [key]: Number(input.value) });
+  postFxControls.push(settings => { input.value = String(settings[key]); value.textContent = settings[key].toFixed(2); });
+};
+postFxCheck('Bloom', 'Glow around lamps, headlights and bright highlights (extra GPU passes at half resolution and below)', 'bloom');
+postFxSlider('Strength', 'How much glow is added', 'bloomStrength', 0, 4, .05);
+postFxSlider('Threshold', 'Linear brightness where the glow starts; lower values make more of the image glow', 'bloomThreshold', 0, 2, .05);
+postFxSlider('Radius', 'How far the glow spreads', 'bloomRadius', 0, 1, .05);
+postFxCheck('Light balance', 'Slow automatic exposure towards a mid-grey average, and soft highlights instead of hard clipping', 'balance');
+postFxSlider('Balance', 'How strongly dark and bright scenes are evened out', 'balanceStrength', 0, 1, .05);
+postFxSlider('Exposure', 'Manual brightness multiplier; anything but 1 also turns the post-processing pass on', 'exposure', .25, 4, .05);
+const postFxReset = document.createElement('button'); postFxReset.type = 'button'; postFxReset.textContent = 'Reset';
+postFxReset.onclick = () => postFxStore().reset(); postFxOptions.append(postFxReset);
+postFxStore().subscribe(settings => { for (const control of postFxControls) control(settings); });
+mapDebugOptions.append(postFxOptions);
 mapDebugPanel.append(mapDebugOptions); el('scene-help').before(mapDebugPanel);
 const streamRangeLabel = document.createElement('label'); streamRangeLabel.className = 'map-stream-range';
 const streamRangeValue = textElement('span', ''), streamRangeInput = document.createElement('input');
@@ -1728,7 +1757,7 @@ async function openWorld(pack: string, id: number) {
   } catch (error) { if (request === sequence) { engineWorld?.dispose(); engineWorld = undefined; viewer?.clear(); status('Assembly error', true); el('details').textContent = String(error); } }
   finally { if (request === sequence) driveButton.disabled = false; }
 }
-try { viewer = new Viewer(el('viewport')); viewer.setDrivingHelping(drivingHelping); viewer.setUnifiedBuildingMaterials(unifiedBuildingsCheck.checked); viewer.setGlobalFacadeBatching(globalFacadesCheck.checked); viewer.setTrafficPhysicsRadius(Number(trafficRadiusSlider.value)); viewer.setTrafficSpawnRadius(Number(trafficSpawnSlider.value)); void viewer.setTrafficCount(Number(trafficCountSlider.value)); viewer.setLodStrength(Number(lodStrengthSlider.value)); showLodStrength(); viewer.setFramePacing(framePacingSelect.value as FramePacing); viewer.setMapFarCullPixels(Number(farCullInput.value)); }
+try { viewer = new Viewer(el('viewport')); viewer.setDrivingHelping(drivingHelping); viewer.setUnifiedBuildingMaterials(unifiedBuildingsCheck.checked); viewer.setGlobalFacadeBatching(globalFacadesCheck.checked); viewer.setTrafficPhysicsRadius(Number(trafficRadiusSlider.value)); viewer.setTrafficSpawnRadius(Number(trafficSpawnSlider.value)); void viewer.setTrafficCount(Number(trafficCountSlider.value)); viewer.setLodStrength(Number(lodStrengthSlider.value)); showLodStrength(); viewer.setFramePacing(framePacingSelect.value as FramePacing); viewer.setMapFarCullPixels(Number(farCullInput.value)); postFxStore().subscribe(settings => viewer?.setPostProcessing(settings)); }
 catch (e) { el('details').textContent = `WebGL unavailable: ${e}`; }
 
 function status(text: string, error = false) { el('state').textContent = text; el('state').classList.toggle('error', error); }
