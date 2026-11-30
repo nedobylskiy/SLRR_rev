@@ -380,3 +380,31 @@ test('cooperative input dispatch keeps delivering events while a Java dialog wai
   assert.equal(jvm.get(handler, 'finished').value, 2);
   assert.deepEqual(errors, []);
 });
+
+test('async event dispatch waits for async script-mod hooks, in queue order', async () => {
+  const notificationSource = `package demo; class Listener {
+    int calls; int last; String text;
+    Listener() {}
+    void onTrigger(Object source, int event, String value) { calls++; last = event; text = text + value; }
+  }`;
+  const jvm = new SlrrJvm({ resolveImport: ({ className }) => className === 'demo.Listener'
+    ? { path: 'listener.java', source: notificationSource } : null });
+  const gameTypes = new GameTypeNative(jvm, () => {});
+  await jvm.loadClass('demo.Listener');
+  const listener = jvm.construct('demo.Listener', []);
+  const trigger = jv('GameRef', { className: 'demo.Trigger', fields: new Map() });
+  for (const object of [listener, trigger])
+    jvm.natives.invoke('java.lang.GameType', 'createNativeInstance', object, []);
+  jvm.natives.invoke('java.lang.GameType', 'setEventMask', listener, [jv('int', 32)]);
+  jvm.natives.invoke('java.lang.GameType', 'addNotification', listener, [trigger, jv('int', 32), jv('int', 0), jv('Object', null), jv('String', 'onTrigger')]);
+  // The first event's hook waits longer than the second's; order must still hold.
+  jvm.hooks.before('demo.Listener.onTrigger', async call => {
+    await new Promise(resolve => setTimeout(resolve, call.args[2].value === 'a' ? 20 : 1));
+    call.args[2] = jv('String', String(call.args[2].value).toUpperCase());
+  });
+  gameTypes.queueStringEvent(trigger, jv('GameRef', null), 32, jv('String', 'a'));
+  gameTypes.queueStringEvent(trigger, jv('GameRef', null), 32, jv('String', 'b'));
+  assert.equal(await gameTypes.dispatchQueuedEventsAsync(), 2);
+  assert.equal(jvm.get(listener, 'text').value, 'AB');
+  gameTypes.dispose();
+});

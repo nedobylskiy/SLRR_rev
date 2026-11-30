@@ -14,6 +14,7 @@ type NativeEntry = { implementation: AsyncNativeFunction; asynchronous: boolean 
 export class JavaNativeRegistry {
   private readonly entries = new Map<string, NativeEntry>();
   private readonly signatures = new Map<string, readonly string[]>();
+  private readonly keys = new Map<NativeEntry, string>();
   private readonly classes = new Set<string>();
   private readonly fields = new Map<string, JavaValue>();
 
@@ -48,7 +49,8 @@ export class JavaNativeRegistry {
     asynchronous: boolean): void {
     const key = this.key(className, method, parameters);
     if (this.entries.has(key)) throw new Error(`Native already registered: ${key}`);
-    this.entries.set(key, { implementation, asynchronous });
+    const entry = { implementation, asynchronous };
+    this.entries.set(key, entry); this.keys.set(entry, key);
     this.signatures.set(key, parameters);
     this.classes.add(className);
   }
@@ -69,6 +71,13 @@ export class JavaNativeRegistry {
   async invokeAsync(className: string, method: string, receiver: JavaValue, args: readonly JavaValue[],
     score?: (parameter: string, argument: JavaValue) => number, continuation?: JavaContinuation): Promise<JavaValue | undefined> {
     return this.find(className, method, args, score)?.implementation({ receiver, args, continuation });
+  }
+
+  /** The registration a call would reach, with its declared parameter types (for method hooks). */
+  resolve(className: string, method: string, args: readonly JavaValue[],
+    score?: (parameter: string, argument: JavaValue) => number): { parameters: readonly string[]; asynchronous: boolean; implementation: AsyncNativeFunction } | undefined {
+    const entry = this.find(className, method, args, score);
+    return entry && { parameters: this.signatures.get(this.keys.get(entry)!)!, asynchronous: entry.asynchronous, implementation: entry.implementation };
   }
 
   private find(className: string, method: string, args: readonly JavaValue[],

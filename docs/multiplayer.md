@@ -18,7 +18,7 @@ The server owns the installation of parts and simulation. The client can predict
 
 `FixedClock` already gives integer ticks and constant dt, regardless of the rendering frequency. When overloaded, retains and communicates duty, does not stretch dt and does not silently skip physical steps. The server catch-up/pause/resync policy remains an integration task.
 
-Native runMethod should not become an arbitrary remote command. The network receives typed actions and entity identifiers. Host DLL invocation is not a network RPC at all.
+Game actions can be observed and vetoed on the client through Java method hooks ([script-mods.md](script-mods.md)) without changing the original scripts. Native runMethod should not become an arbitrary remote command. The network receives typed actions and entity identifiers. Host DLL invocation is not a network RPC at all.
 
 ## Memory and recovery
 

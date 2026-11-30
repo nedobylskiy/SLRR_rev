@@ -1,4 +1,5 @@
 import {OsdDecalNative} from './osd-decal-native';
+import { loadScriptMods } from './script-mods';
 import {registerFrontendAliases} from './frontend-aliases';
 import { VehicleHornNative } from './vehicle-horn-native';
 import {NavigatorNative} from './navigator-native';
@@ -587,6 +588,8 @@ export async function bootGame(assets: Assets, report: (event: BootEvent) => voi
   jvm.natives.register('java.io.Input', 'getDeviceName', ['int'], ({ args }) =>
     jv('String', ['SysKeyboard', 'SysMouse'][Number(args[0].value)] ?? null));
   native('java.io.Input', 'enablePointingDevice', []);
+  // Script mods hook Java methods before the first Java call runs (docs/script-mods.md).
+  await loadScriptMods(jvm, assets, (level, message) => report({ level, message }));
   if (['src/object.java', 'decompiled/object.java', 'object.class']
     .some(path => assets.byPath.has(`system/scripts/lang/${path}`)))
     await jvm.loadClass('java.lang.Object');
@@ -648,7 +651,7 @@ export async function bootGame(assets: Assets, report: (event: BootEvent) => voi
       });
     }
     await jvm.constructAsync('java.game.Init', [jv('int', 0)]);
-    gameTypes.dispatchQueuedEvents();
+    await gameTypes.dispatchQueuedEventsAsync();
     report({ level: 'info', message: 'Init.java completed' });
     return { system, horns, navigator, traffic, javaProfile, threads, jvm, gameTypes, osdButtons, physicsRefs, parts: partNative, chassis: chassisNative, dyno, viewports, renderRefs, cameras, controllers, input, files, resolveResourceIdentity, dispose };
   } catch (reason) {

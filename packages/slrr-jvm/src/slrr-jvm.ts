@@ -1,5 +1,6 @@
 import { JavaSourceMachine, coerce, jv, parseSourceClass, type JavaHost, type JavaContinuation, type JavaValue, type ResourceIdentity, type SourceClass } from './java-source.js';
 import { JavaNativeRegistry } from './native.js';
+import { JavaMethodHooks } from './hooks.js';
 import { parseSource as parseSlrrSource } from 'slrr-jvm-compiler';
 import type { Expr as ParsedExpr, FloatMode, SourceClass as ParsedClass, Stmt as ParsedStmt } from 'slrr-jvm-compiler';
 
@@ -82,6 +83,8 @@ function sourceTypeHints(cls: ParsedClass, selected: Set<string>): Set<string> {
 /** Source-only SLRR Java dialect runtime. It never reads TUFA/.class files. */
 export class SlrrJvm implements JavaHost {
   readonly natives = new JavaNativeRegistry();
+  /** Host JavaScript wrapped around Java methods; see hooks.ts and the README. */
+  readonly hooks = new JavaMethodHooks();
   private readonly machine: JavaSourceMachine;
   private readonly classes = new Map<string, LoadedClass>();
   private readonly loading = new Map<string, Promise<SourceClass | null>>();
@@ -514,7 +517,22 @@ export class SlrrJvm implements JavaHost {
           entry.parsed.methods.push(...parsed.methods.filter(method => method.name === name));
         }
         const method = this.selectMethod(entry.parsed.methods.filter(method => method.name === name), args, entry.name);
-        if (method) return this.invokeSource(entry, method, receiver, args);
+        if (method) {
+          if (this.hooks.has(current, name)) {
+            const hooked = this.hooks.run({ className: current, receiverClass: className, method: name, parameters: method.parameters.map(p => p.type),
+              result: method.result, receiver, args }, false, values => this.invokeSource(entry, method, receiver, values));
+            if (hooked) return hooked as JavaValue;
+          }
+          return this.invokeSource(entry, method, receiver, args);
+        }
+      }
+      if (this.hooks.has(current, name)) {
+        const resolved = this.natives.resolve(current, name, args, (parameter, argument) => this.parameterScore(parameter, argument));
+        if (resolved) {
+          const hooked = this.hooks.run({ className: current, receiverClass: className, method: name, parameters: resolved.parameters, receiver, args },
+            false, values => this.natives.invoke(current, name, receiver, values, (parameter, argument) => this.parameterScore(parameter, argument)) ?? jv('void', undefined));
+          if (hooked) return hooked as JavaValue;
+        }
       }
       const native = this.natives.invoke(current, name, receiver, args, (parameter, argument) => this.parameterScore(parameter, argument));
       if (native) return native;
@@ -551,7 +569,23 @@ export class SlrrJvm implements JavaHost {
           entry.hintedMethods.add(name);
         }
         const method = this.selectMethod(entry.parsed.methods.filter(method => method.name === name), args, entry.name);
-        if (method) return this.invokeSourceAsync(entry, method, receiver, args, continuation);
+        if (method) {
+          if (this.hooks.has(current, name)) {
+            const hooked = this.hooks.run({ className: current, receiverClass: className, method: name, parameters: method.parameters.map(p => p.type),
+              result: method.result, receiver, args, continuation }, true, values => this.invokeSourceAsync(entry, method, receiver, values, continuation));
+            if (hooked) return await hooked;
+          }
+          return this.invokeSourceAsync(entry, method, receiver, args, continuation);
+        }
+      }
+      if (this.hooks.has(current, name)) {
+        const score = (parameter: string, argument: JavaValue) => this.parameterScore(parameter, argument);
+        const resolved = this.natives.resolve(current, name, args, score);
+        if (resolved) {
+          const hooked = this.hooks.run({ className: current, receiverClass: className, method: name, parameters: resolved.parameters, receiver, args, continuation },
+            true, async values => (await this.natives.invokeAsync(current, name, receiver, values, score, continuation)) ?? jv('void', undefined));
+          if (hooked) return await hooked;
+        }
       }
       const native = await this.natives.invokeAsync(current, name, receiver, args,
         (parameter, argument) => this.parameterScore(parameter, argument), continuation);

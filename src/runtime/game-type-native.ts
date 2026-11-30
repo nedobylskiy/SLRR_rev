@@ -902,6 +902,25 @@ export class GameTypeNative {
     } finally { this.dispatchingEvents = false; }
   }
 
+  /** Like dispatchQueuedEvents, but each handler may suspend (async natives, async script-mod hooks)
+   * and the next event waits for it. */
+  async dispatchQueuedEventsAsync(limit = 1000): Promise<number> {
+    if (this.dispatchingEvents) return 0;
+    this.dispatchingEvents = true;
+    let count = 0;
+    try {
+      while (this.pendingEvents.length) {
+        if (count >= limit) throw new Error('Java event dispatch limit exceeded');
+        const event = this.pendingEvents.shift()!;
+        const node = this.get(event.receiver);
+        if (!node?.acceptsEvent(event.type)) continue;
+        await this.jvm.invokeAsync(event.receiver, event.method ?? 'handleEvent', event.arguments);
+        count++;
+      }
+      return count;
+    } finally { this.dispatchingEvents = false; }
+  }
+
   /** Browser input handlers may wait for a modal dialog while later input keeps flowing. */
   dispatchQueuedEventsCooperative(limit = 1000, errorContext = 'Java input'): number {
     if (this.dispatchingEvents) return 0;

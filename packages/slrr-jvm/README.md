@@ -88,6 +88,32 @@ SLRR source calls can pass a floating numeric literal to an `int` parameter. The
 `isSourceReferenceCompatible(parameter, argument)` lets the host validate additional source reference views after normal Java assignability fails. The host receives a resolved parameter class name and an argument containing a Java object; primitive and null arguments do not use the hook. A successful match preserves that object's identity and ranks below normal exact/upcast matches. The game host uses this only to let an existing live native `car` resource match `Part`/`Chassis`, as original night-race scripts call `Vehicle(Part)` with an unscripted fake-racer `GameRef`. Resource templates, cameras and unrelated objects are rejected. Without the hook, normal Java downcast restrictions remain.
 
 
+## Method hooks
+
+`jvm.hooks` wraps host JavaScript around Java methods (source methods, static methods and natives) without changing the Java source:
+
+```ts
+const off = jvm.hooks.replace('game.Player.greet', call => call.value(`hello, ${call.args[0].value}`));
+jvm.hooks.before('game.Player.addMoney(int)', call => { call.args[0] = jv('int', Number(call.args[0].value) * 2); });
+jvm.hooks.after('game.Bank.store', (call, result) => jv('int', Number(result.value) + 1));
+jvm.hooks.around('game.Player.save', async call => { await backup(); return call.proceed(); });
+off(); // unhook
+```
+
+- **Target.** `'package.Class.method'` matches every overload; `'package.Class.method(int,String)'` matches one.
+- **Choosing the hook.** A hook belongs to the class that declares the selected implementation. Subclasses that inherit the method go through it; subclasses that override it do not.
+- **`call` object.** It carries:
+  - `receiver`, `args` (editable) and `parameters`;
+  - `result`: the declared result type, or undefined for natives;
+  - `proceed(args?)`: runs the next hook, and in the end the original method;
+  - `value(x)`: wraps a JS value as the declared result type.
+- **Return value.** A hook returns the call's result; `undefined` means `void`. A primitive result is converted the way a Java `return` converts it.
+- **Order.** Later hooks run outside earlier ones.
+- **Async.** On the `invokeAsync` path a hook may be async, and `proceed()` returns a Promise. On the synchronous path, a hook that returns a Promise fails with an explicit error.
+- **Non-blocking helpers.** `hooks.on(target, listener)` runs after the call and is never awaited, so it works on both paths; listener errors go to `hooks.onError`. `await hooks.next(target, filter?)` resolves on the next matching call and then unhooks itself.
+
+Constructors and field access cannot be hooked. The game uses these hooks for script mods; see SLRR_rev's `docs/script-mods.md`.
+
 ## Current limits
 
 - The shared parser accepts the 3,453 `.java` files currently visible in one Build 940 installation (the original `MainMenu.java` is temporarily renamed for a separate compiler runtime test). It yields 3,499 classes and 5,952 method bodies. Parsing does not imply every method can execute with the current host bindings.

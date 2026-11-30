@@ -5,3 +5,5 @@ export { JavaNativeRegistry } from './native.js';
 export type { NativeCall, NativeFunction } from './native.js';
 export { SlrrJvm } from './slrr-jvm.js';
 export type { ImportRequest, JavaObject, SlrrJvmOptions, SourceLocation } from './slrr-jvm.js';
+export { JavaMethodHooks } from './hooks.js';
+export type { HookedCall, HookTarget, MethodHook } from './hooks.js';
