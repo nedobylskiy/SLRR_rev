@@ -1,6 +1,8 @@
 import { applyAssemblyDamage, damageParts, validateVehicleDamage, type VehicleDamageState } from './vehicle-damage';
 import { MAX_SPARK_CUES, SPARK_SCRAPE_SPEED, sparkCue, type SparkCue } from './spark-cue';
 const SPARK_GROUND_NORMAL = new Vector3(0, 1, 0);
+/** How far (m) the coarse chassis box contact may be from real body metal and still spark. */
+const SPARK_BODY_REACH = 0.6;
 import {REFERENCE_PHYSICS_HZ,XPBD_ITERATIONS,COLLISION_GEOMETRY_HZ,DAMAGE_SAMPLE_HZ,physicsTickBudget} from './physics-timing';
 import { Box3, Matrix4, Quaternion, Vector3 } from 'three';
 import { CarCrashDemo } from './car-crash-demo';
@@ -406,7 +408,7 @@ export class Vehicle3D extends CarCrashDemo {
     this.damageImpact(impulse,point,otherBounds,frame,frame);
     this.impactSpeed=Math.max(this.impactSpeed,closingSpeed);
     this.recordCollision(impulse,point,closingSpeed);
-    if(impulse.lengthSq()>0)this.recordSpark(point,impulse.clone().normalize(),this.body.pointVelocity(point),closingSpeed);
+    if(impulse.lengthSq()>0)this.recordSpark(point,impulse.clone().normalize(),this.body.pointVelocity(point),closingSpeed,true);
   }
   override reset(speed = 0) {
     this.telemetry?.stop('vehicle_reset');
@@ -617,14 +619,35 @@ export class Vehicle3D extends CarCrashDemo {
     if (!this.collisionCue || speed * magnitude > this.collisionCue.speed * this.collisionCue.impulse)
       this.collisionCue = { speed, impulse: magnitude, position: position.clone() };
   }
-  private recordSpark(point: Vector3, normal: Vector3, pointVelocity: Vector3, closing: number) {
+  /** `chassis`: the contact is on the coarse chassis box and must be moved onto real body metal. */
+  private recordSpark(point: Vector3, normal: Vector3, pointVelocity: Vector3, closing: number, chassis = false) {
     const cue = sparkCue(point, normal, pointVelocity, closing);
-    if (!cue) return;
+    if (!cue || chassis && !this.onBodySurface(cue.point)) return;
     const cues = this.sparkCues;
     if (cues.length < MAX_SPARK_CUES) { cues.push(cue); return; }
     let weakest = 0;
     for (let i = 1; i < cues.length; i++) if (cues[i].strength < cues[weakest].strength) weakest = i;
     if (cue.strength > cues[weakest].strength) cues[weakest] = cue;
+  }
+  /** Moves a contact point of the coarse, never-crumpling chassis box onto the nearest node of the
+   * real (possibly dented) body. False when no body metal is near: after a frontal crash the box
+   * corner sticks out ahead of the crushed bumper, and sparks there would fly from thin air. */
+  private onBodySurface(point: Vector3): boolean {
+    let best = SPARK_BODY_REACH * SPARK_BODY_REACH, bx = 0, by = 0, bz = 0, panels = false, found = false;
+    for (const s of this.soft.values()) {
+      if (!s.root && !s.part.parent) continue;
+      panels = true;
+      const p = s.panel.positions;
+      for (let i = 0; i < p.length; i += 3) {
+        const dx = p[i] - point.x, dy = p[i + 1] - point.y, dz = p[i + 2] - point.z, d = dx * dx + dy * dy + dz * dz;
+        if (d < best) { best = d; found = true; bx = p[i]; by = p[i + 1]; bz = p[i + 2]; }
+      }
+    }
+    // A car without soft panels keeps the box contact as it is.
+    if (!panels) return true;
+    if (!found) return false;
+    point.set(bx, by, bz);
+    return true;
   }
   controlInput?: (dt:number)=>DrivingInput;
   beginPhysicsFrame(){
@@ -663,7 +686,7 @@ export class Vehicle3D extends CarCrashDemo {
             const j = this.body.contact(p, normal, height - p.y, 0.12);
             this.recordCollision(j, p, speed);
             // A chassis corner on the ground is the body scraping the road.
-            if (iteration === 0) this.recordSpark(p, normal, pointVelocity, speed);
+            if (iteration === 0) this.recordSpark(p, normal, pointVelocity, speed, true);
             // Coarse chassis corners also resolve routine contact with uneven terrain.
             // Only a genuinely hard landing should transfer that correction into body deformation.
             if (speed > 8 && j.length() > this.body.mass * 0.5)
@@ -674,7 +697,7 @@ export class Vehicle3D extends CarCrashDemo {
           const wall = this.mapCollision?.contact(p, 0.2, false, 0.02);
           if (wall) {
             const pointVelocity = this.body.pointVelocity(wall.point), speed = Math.max(0, -pointVelocity.dot(wall.normal));
-            if (iteration === 0) this.recordSpark(wall.point, wall.normal, pointVelocity, speed);
+            if (iteration === 0) this.recordSpark(wall.point, wall.normal, pointVelocity, speed, true);
             const j=this.body.contact(wall.point, wall.normal, wall.depth, 0.18);
             this.recordCollision(j, wall.point, speed);
             this.impactSpeed=Math.max(this.impactSpeed,speed);
@@ -685,7 +708,7 @@ export class Vehicle3D extends CarCrashDemo {
         const mapBody = this.mapCollision?.bodyContact(this.body);
         if (mapBody) {
           const pointVelocity = this.body.pointVelocity(mapBody.point), speed = Math.max(0, -pointVelocity.dot(mapBody.normal));
-          if (iteration === 0) this.recordSpark(mapBody.point, mapBody.normal, pointVelocity, speed);
+          if (iteration === 0) this.recordSpark(mapBody.point, mapBody.normal, pointVelocity, speed, true);
           const j = this.body.contact(mapBody.point, mapBody.normal, mapBody.depth, 0.22);
           this.recordCollision(j, mapBody.point, speed);
           this.impactSpeed = Math.max(this.impactSpeed, speed);
@@ -695,7 +718,7 @@ export class Vehicle3D extends CarCrashDemo {
         const c = boxContact(this.body, obstacle);
         if (c) {
           const pointVelocity = this.body.pointVelocity(c.point), speed = Math.max(0, -pointVelocity.dot(c.normal));
-          if (iteration === 0) this.recordSpark(c.point, c.normal, pointVelocity, speed);
+          if (iteration === 0) this.recordSpark(c.point, c.normal, pointVelocity, speed, true);
           const j = this.body.contact(c.point, c.normal, c.depth, 0.22);
           this.recordCollision(j, c.point, speed);
           this.impactSpeed = Math.max(this.impactSpeed, speed); this.reboundSpeed = Math.max(this.reboundSpeed, this.body.velocity.length());

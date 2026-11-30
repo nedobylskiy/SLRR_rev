@@ -13,7 +13,13 @@ obstacle and car-to-car hits. Friction against the road sparks too:
   with the point's own velocity;
 - deformable panels after each solver step, at the node sliding fastest over the ground
   (`DeformablePanel.groundSlide`): a bumper hanging from one mount and dragging, or a loose panel
-  still deforming. The normal is taken as straight up. A cue holds the contact point, the surface normal, the contact point's
+  still deforming. The normal is taken as straight up.
+
+The chassis box never crumples, so after a frontal crash its corners stick out ahead of the crushed
+bumper. Every cue from a chassis-box contact (corners, walls, map bodies, the obstacle, other cars) is therefore moved to the nearest node of an attached deformable panel, and dropped
+when no node is within 0.6 m (no metal there). A car without deformable panels keeps the box point.
+
+A cue holds the contact point, the surface normal, the contact point's
 velocity along the surface (the slide) and the closing speed. Hits spark from 3 m/s closing speed,
 scrapes from 4 m/s sliding; per physics frame only the six strongest cues are kept. Cues travel
 with the physics worker state, and the viewer emits each physics frame's cues once
@@ -22,8 +28,8 @@ traffic cars hitting each other do not spark yet.
 
 ## How they look
 
-- A hit bursts 9 sparks per m/s of closing speed past the threshold, independent of frame time; a
-  scrape streams 70 sparks per second per m/s of slide past its threshold. At most 90 per cue per
+- A hit bursts 6 sparks per m/s of closing speed past the threshold, independent of frame time; a
+  scrape streams 40 sparks per second per m/s of slide past its threshold. At most 60 per cue per
   frame and 1500 alive; when full, new sparks replace random old ones.
 - Scrapes throw a low, tight fan along the slide; hits spray out of the surface.
 - Sparks fall (gravity, drag), bounce off the map terrain with 35% restitution and 60% ground

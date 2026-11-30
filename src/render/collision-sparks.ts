@@ -13,10 +13,10 @@ import { SPARK_HIT_SPEED, SPARK_SCRAPE_SPEED, type SparkCue } from '../engine/sp
 export const MAX_SPARKS = 1500;
 const GRAVITY = 9.81, DRAG = 1.6, BOUNCE = .35, GROUND_FRICTION = .6;
 /** A scrape throws this many sparks per second for each m/s of slide past the threshold. */
-const SCRAPE_SPARKS = 70;
+const SCRAPE_SPARKS = 40;
 /** A hit bursts this many sparks at once for each m/s of closing speed past the threshold. */
-const HIT_SPARKS = 9;
-const MAX_SPARKS_PER_CUE = 90;
+const HIT_SPARKS = 6;
+const MAX_SPARKS_PER_CUE = 60;
 /** A streak shows the path of this many seconds behind the spark, up to MAX_STREAK metres. */
 const STREAK_SECONDS = .022, MAX_STREAK = .7;
 

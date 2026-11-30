@@ -21,12 +21,12 @@ test('scrapes stream sparks per second, hits burst regardless of frame time', ()
   const scrape = { closing: 0, slide: new Vector3(5, 0, 0) };
   let carry = 0, total = 0;
   for (let i = 0; i < 60; i++) { const result = sparkCount(scrape, 1 / 60, carry); carry = result.carry; total += result.count; }
-  assert.ok(total >= 69 && total <= 70, `${total}`);
+  assert.ok(total >= 39 && total <= 40, `${total}`);
   assert.equal(sparkCount(scrape, 0, 0).count, 0);
   const hit = { closing: 8, slide: new Vector3() };
-  assert.equal(sparkCount(hit, 1 / 240, 0).count, 45);
-  assert.equal(sparkCount(hit, 1 / 30, 0).count, 45);
-  assert.equal(sparkCount({ closing: 100, slide: new Vector3(100, 0, 0) }, 1, 0).count, 90);
+  assert.equal(sparkCount(hit, 1 / 240, 0).count, 30);
+  assert.equal(sparkCount(hit, 1 / 30, 0).count, 30);
+  assert.equal(sparkCount({ closing: 100, slide: new Vector3(100, 0, 0) }, 1, 0).count, 60);
 });
 
 test('sparks cool from white to red and go dark', () => {
@@ -43,7 +43,7 @@ test('sparks fly out of a scrape, fall, bounce on the ground and burn out', () =
   const cue = sparkCue(new Vector3(0, .1, 0), up, new Vector3(15, 0, 0), 0)!;
   sparks.emit([cue], .1);
   const emitted = sparks.count;
-  assert.ok(emitted > 50, `${emitted}`);
+  assert.ok(emitted > 30, `${emitted}`);
   const positions = (sparks.group.children[0] as any).geometry.getAttribute('position');
   let lowest = Infinity, ahead = 0;
   for (let step = 0; step < 30; step++) {
