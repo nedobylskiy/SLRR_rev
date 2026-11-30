@@ -90,3 +90,23 @@ test('a graded curb cannot block a chassis above its local top',()=>{
   assert.equal(collision.contact(new Vector3(0,.28,-3.9),.2,false,.02),undefined);
   assert.ok(collision.contact(new Vector3(0,.08,-3.9),.2,false,.02));
 });
+
+test('front wheels roll up a curb: the nose tips up, the rear stays on the road and nothing teleports',()=>{
+  const collision=new MapCollision(),terrain=new MapTerrain(collision),model=curbModel();collision.add(model);terrain.add(model);terrain.prepare();
+  const {world,vehicle}=car(terrain,collision);
+  vehicle.body.velocity.set(0,0,-15/3.6);
+  let previous=vehicle.body.position.y,largestJump=0,frontClimb=Infinity,frontOnCurb=-Infinity;
+  for(let i=0;i<120&&vehicle.body.position.z>-4;i++){
+    vehicle.advance(1/120,{throttle:.2,steer:0,brake:false});
+    const b=vehicle.body,rear=vehicle.suspension.wheels.slice(2);
+    // Only the vertical move not explained by the body's own vertical speed is a teleport.
+    largestJump=Math.max(largestJump,Math.abs(b.position.y-previous)-Math.abs(b.velocity.y)/120);previous=b.position.y;
+    const front=vehicle.suspension.wheels[0];
+    if(front.contactPoint.y>.02&&frontClimb===Infinity)frontClimb=b.position.z;
+    if(front.contactPoint.y>.15)frontOnCurb=Math.max(frontOnCurb,b.position.z);
+    if(b.position.z<-2.4)assert.ok(rear.every(w=>w.contact&&w.contactPoint.y<.03),`rear wheels stay on the road at z ${b.position.z}`);
+  }
+  assert.ok(largestJump<.012,`no positional jump of the body: ${largestJump}`);
+  assert.ok(frontClimb-frontOnCurb>.12,`the tyre rolls up the edge over a stretch of road: ${frontClimb} → ${frontOnCurb}`);
+  world.dispose();
+});

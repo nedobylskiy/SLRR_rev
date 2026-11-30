@@ -60,6 +60,21 @@ Parked vehicles with four initialized Java spring states settle under their inst
 
 For the chassis, it uses OBB against obstacles with 15-axis SAT, and for the road, it uses box contact points. Therefore, the car also collides with the floor and the roof. This is a rough collider of the main chassis, not the exact original PHYS structure. The test springboard is a height field with a rise of 0.28 m per meter, in the area x ±1.8 m and z from −4 to −8 m. The reaction of the obstacle and the floor includes normal impulse and friction. The motor does not detect the direction of body speed and does not automatically return it upward.
 
+### Wheels on curbs
+
+A wheel does not probe the ground with a single point under its axle. `Suspension3D.tyreGround` also
+samples 8 points ahead of the axle and 8 behind it, within the tyre radius, and lowers each one by the
+tyre arc above it. The wheel rests on the highest of these. The probes are spaced so that each one
+further out sits another 7% of the radius higher on the arc. A curb edge therefore lifts the wheel in
+even steps of about 2 cm over roughly its radius of travel. With a single probe, the wheel saw the curb
+only once the axle was over its edge, and the ground jumped by the full curb height in one tick.
+
+When a wheel bottoms out, the bump stop in `resolveGroundContacts` pushes the chassis out of the ground
+with `RigidBody3D.pushOut`. That correction is split between lifting and turning by the body's mass and
+inertia at the wheel. A front wheel mounting a curb therefore tips the nose up while the rear wheels stay
+on the road. Before this, the correction only translated the body, so the whole car, rear wheels
+included, was lifted by the curb height in a single tick, as if a spring had thrown it up.
+
 ## Deformable and rigid parts
 
 The standard Baiern assembly includes **13 deformable shells**: a hood, a chassis, four quarterpanels, two bumpers, a trunk, two sills and two front doors. **10 hard detachable objects** include headlights/taillights and windows. Seats, wheels and steering wheel do not automatically become deformable panels. Classification now selects a profile by CFG name; This is a replacement policy of the new engine, not a restored damagedef.

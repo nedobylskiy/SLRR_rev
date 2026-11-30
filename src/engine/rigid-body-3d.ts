@@ -14,6 +14,18 @@ export class RigidBody3D {
   inverseWorld(v: Vector3) { return v.clone().applyQuaternion(this.orientation.clone().invert()).multiply(this.inverseInertia).applyQuaternion(this.orientation); }
   get omega() { return this.inverseWorld(this.momentum); }
   setAngularVelocity(v: Vector3) { this.momentum.copy(v).applyQuaternion(this.orientation.clone().invert()); this.momentum.set(this.momentum.x / this.inverseInertia.x, this.momentum.y / this.inverseInertia.y, this.momentum.z / this.inverseInertia.z).applyQuaternion(this.orientation); }
+  /** Positional correction of one contact point by `depth` along `normal`, split between
+   * translation and rotation by the body's mass and inertia at that point (no velocity change).
+   * A wheel bump stop on a curb therefore tips the nose up instead of lifting the whole car. */
+  pushOut(point: Vector3, normal: Vector3, depth: number) {
+    if (!(depth > 0)) return;
+    const r = point.clone().sub(this.position), turn = this.inverseWorld(new Vector3().crossVectors(r, normal));
+    const lambda = depth / (1 / this.mass + normal.dot(new Vector3().crossVectors(turn, r)));
+    this.position.addScaledVector(normal, lambda / this.mass);
+    turn.multiplyScalar(lambda);
+    const angle = turn.length();
+    if (angle > 1e-12) this.orientation.premultiply(new Quaternion().setFromAxisAngle(turn.normalize(), angle)).normalize();
+  }
   pointVelocity(point: Vector3) { return this.velocity.clone().add(new Vector3().crossVectors(this.omega, point.clone().sub(this.position))); }
   matrix() { return new Matrix4().compose(this.position, this.orientation, new Vector3(1, 1, 1)).multiply(new Matrix4().makeTranslation(-this.center.x, -this.center.y, -this.center.z)); }
   setFrame(frame: Matrix4) { frame.decompose(new Vector3(), this.orientation, new Vector3()); this.position.copy(this.center).applyMatrix4(frame); this.velocity.set(0, 0, 0); this.momentum.set(0, 0, 0); this.force.set(0, 0, 0); this.torque.set(0, 0, 0); }
