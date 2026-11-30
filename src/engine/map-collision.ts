@@ -128,8 +128,8 @@ export class MapCollision {
     return best;
   }
   /** CFG bodies are tested against the complete chassis, so thin tree trunks cannot slip between corner probes. */
-  bodyContact(body: RigidBody3D): { point: Vector3; normal: Vector3; depth: number; bounds: Box3 } | undefined {
-    const bounds = new Box3().setFromPoints(body.corners()), candidates = new Set<StaticBox>();
+  bodyContact(body: RigidBody3D, vertices: readonly Vector3[] = body.corners()): { point: Vector3; normal: Vector3; depth: number; bounds: Box3 } | undefined {
+    const bounds = new Box3().setFromPoints(vertices as Vector3[]), candidates = new Set<StaticBox>();
     const x0 = Math.floor(bounds.min.x / this.size), x1 = Math.floor(bounds.max.x / this.size);
     const z0 = Math.floor(bounds.min.z / this.size), z1 = Math.floor(bounds.max.z / this.size);
     for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) {
@@ -138,7 +138,7 @@ export class MapCollision {
     let nearest: { point: Vector3; normal: Vector3; depth: number; bounds: Box3 } | undefined;
     for (const box of candidates) {
       if (!bounds.intersectsBox(box.bounds)) continue;
-      const hit = orientedBoxContact(body, box.matrix, box.half);
+      const hit = orientedBoxContact(body, box.matrix, box.half, vertices);
       if(hit&&box.interact){box.interact(body,hit);continue;}
       if (hit && (!nearest || hit.depth > nearest.depth)) nearest = { ...hit, bounds: box.bounds };
     }

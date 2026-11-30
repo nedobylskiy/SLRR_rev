@@ -72,13 +72,15 @@ export class RigidBody3D {
 }
 
 /** OBB / static AABB SAT including all cross axes; returns the minimum translation and contact patch centre. */
-export function boxContact(body: RigidBody3D, obstacle: Box3) {
-  return orientedBoxContact(body, new Matrix4().setPosition(obstacle.getCenter(new Vector3())), obstacle.getSize(new Vector3()).multiplyScalar(0.5));
+export function boxContact(body: RigidBody3D, obstacle: Box3, vertices?: readonly Vector3[]) {
+  return orientedBoxContact(body, new Matrix4().setPosition(obstacle.getCenter(new Vector3())), obstacle.getSize(new Vector3()).multiplyScalar(0.5), vertices);
 }
 
-/** Full chassis OBB against a CFG body, including narrow obstacles between chassis corners. */
-export function orientedBoxContact(body: RigidBody3D, matrix: Matrix4, half: Vector3) {
-  const vertices = body.corners(), center = new Vector3().setFromMatrixPosition(matrix);
+/** Convex body shape (by default the chassis box corners; a car passes the vertices of its
+ * physical hulls) against a box, by SAT over the box axes, the body axes and their cross
+ * products, so narrow obstacles between the body's vertices are still found. */
+export function orientedBoxContact(body: RigidBody3D, matrix: Matrix4, half: Vector3, vertices: readonly Vector3[] = body.corners()) {
+  const center = new Vector3().setFromMatrixPosition(matrix);
   const rotation = new Quaternion(); matrix.decompose(new Vector3(), rotation, new Vector3());
   const local = [new Vector3(1, 0, 0), new Vector3(0, 1, 0), new Vector3(0, 0, 1)].map(v => v.applyQuaternion(body.orientation));
   const world = [new Vector3(1, 0, 0), new Vector3(0, 1, 0), new Vector3(0, 0, 1)].map(v => v.applyQuaternion(rotation)), axes = [...world, ...local];

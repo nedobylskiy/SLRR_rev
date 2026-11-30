@@ -6,7 +6,7 @@ Metal scraping the road, walls, map objects and other cars throws sparks
 ## Where they come from
 
 `Vehicle3D` records a spark cue at each contact on the first contact iteration of a physics tick:
-chassis corners on the terrain (the body scraping the road), map walls, map body contacts, the test
+hull points on the terrain (the body scraping the road), map walls, map body contacts, the test
 obstacle and car-to-car hits. Friction against the road sparks too:
 
 - loose rigid parts (a torn-off hood, door or bumper) at each shape point touching the terrain,
@@ -15,9 +15,10 @@ obstacle and car-to-car hits. Friction against the road sparks too:
   (`DeformablePanel.groundSlide`): a bumper hanging from one mount and dragging, or a loose panel
   still deforming. The normal is taken as straight up.
 
-The chassis box never crumples, so after a frontal crash its corners stick out ahead of the crushed
-bumper. Every cue from a chassis-box contact (corners, walls, map bodies, the obstacle, other cars) is therefore moved to the nearest node of an attached deformable panel, and dropped
-when no node is within 0.6 m (no metal there). A car without deformable panels keeps the box point.
+Map contacts come from the car's physical hull points, which follow dents. Two contacts still use
+coarse shapes: other cars, and the chassis-box corners of a car without hulls. Their cues are moved to
+the nearest node of an attached deformable panel, and dropped when no node is within 0.6 m (no metal
+there). A car without deformable panels keeps the original point.
 
 A cue holds the contact point, the surface normal, the contact point's
 velocity along the surface (the slide) and the closing speed. Hits spark from 3 m/s closing speed,

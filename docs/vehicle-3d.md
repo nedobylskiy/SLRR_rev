@@ -58,7 +58,31 @@ Parked vehicles with four initialized Java spring states settle under their inst
 
 `RigidBody3D` stores the world position of the center of mass, quaternion, linear velocity and angular momentum. The center of mass is estimated by the CFG body positions of the installed parts, inertia is estimated by the size of the main mesh as a box. The contact impulse acts through the complete inverse inertia tensor in the world system. The vertical component is no longer discarded. Angular momentum is integrated into the world system, orientation is normalized.
 
-For the chassis, it uses OBB against obstacles with 15-axis SAT, and for the road, it uses box contact points. Therefore, the car also collides with the floor and the roof. This is a rough collider of the main chassis, not the exact original PHYS structure. The test springboard is a height field with a rise of 0.28 m per meter, in the area x ±1.8 m and z from −4 to −8 m. The reaction of the obstacle and the floor includes normal impulse and friction. The motor does not detect the direction of body speed and does not automatically return it upward.
+The body meets the map by its physical hulls: the CFG `body` meshes of the chassis and of every
+attached part (bumpers, doors, quarter panels, mirrors), the same triangles used for car-to-car contact
+([hull-points.ts](../src/engine/hull-points.ts)). Parts with no CFG `body` at all (exhaust pipes,
+mufflers, radiators, steering wheels) are left out: for car-to-car contact they get a box around their
+render mesh, and an exhaust pipe's box is a slab under the whole floor a few centimetres above the road,
+which hung cars on curbs and threw sparks from empty road. Terrain queries report surfaces up to
+50 cm above the query height so a tyre sees the curb it climbs; hull points and panel nodes take
+ground only up to 10 cm (panels 5 cm) above where they were the tick before. A curb top higher than
+that is the side of the curb, met through the wall contacts; before, a sill hanging next to a curb
+was lifted onto its top, tipping the car and crushing the sill at walking speed. Deformable parts (the chassis
+itself is one) give their hull points from the panel shape, except that a panel node standing on the
+road is taken where the body carries it: the panel's own ground contact does not push the car, so
+before, the shell stood on the road while the chassis, driver and suspension sank through it. Contact points are every hull vertex plus points
+every 30 cm along hull edges, about 1500 for a full car (Einvagen: 506 vertices). Each tick a broad
+phase picks the points near the ground (vertices within 0.8 m of the ground under the car, edge points
+within 0.35 m) and near map walls. Ground and walls are then resolved per point with a thin 5 cm wall
+skin, still without reaching down through the ground clearance. Every point gets its velocity
+impulse, and the position is corrected once per pass at the depth-weighted centre of the contacts.
+Map boxes (posts, props) and the test obstacle use SAT against the convex hull of the hull vertices.
+A part that dents, swings or comes loose updates only its own points, without rebuilding the shared
+body surface. A car without registered hulls (bare test cars) falls back to the eight corners of
+the chassis box. That box is the bounds of the chassis render mesh: before hulls were used, its
+lowest-and-frontmost corner, which no real car has, stopped the car at curbs with nothing visible
+touching, and it never crumpled. On a test map with a curb, hull contacts cost about 0.2 ms per
+physics tick, against 0.03 ms for the box. The box still sets the inertia estimate. The test springboard is a height field with a rise of 0.28 m per meter, in the area x ±1.8 m and z from −4 to −8 m. The reaction of the obstacle and the floor includes normal impulse and friction. The motor does not detect the direction of body speed and does not automatically return it upward.
 
 ### Wheels on curbs
 

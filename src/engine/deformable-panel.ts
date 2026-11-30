@@ -233,6 +233,19 @@ export class DeformablePanel {
   skin(binding: PanelBinding, out: { [index: number]: number }, offset = 0) {
     for (let axis = 0; axis < 3; axis++) { let value = 0; for (let i = 0; i < 8; i++) value += this.positions[binding.nodes[i] * 3 + axis] * binding.weights[i]; out[offset + axis] = value; }
   }
+  /** Like `skin`, but a node held up by the ground is taken no higher than its anchor target: where
+   * the car body carries it. The panel's ground contact does not push the car, so contact points
+   * built from the grounded shape would stand on the road while the car sinks through it. */
+  skinSupported(binding: PanelBinding, out: { [index: number]: number }, offset = 0) {
+    let x = 0, y = 0, z = 0;
+    const attached = this.attached;
+    for (let i = 0; i < 8; i++) {
+      const n = binding.nodes[i], j = n * 3, w = binding.weights[i], py = this.positions[j + 1];
+      x += this.positions[j] * w; z += this.positions[j + 2] * w;
+      y += (attached && py <= this.ground[n] + 0.01 ? Math.min(py, this.rest[j + 1]) : py) * w;
+    }
+    out[offset] = x; out[offset + 1] = y; out[offset + 2] = z;
+  }
   hit(impulse: number, u = 0.5, v = 0.35) {
     if (!Number.isFinite(impulse) || impulse < 0 || impulse > 1000 || ![u, v].every(n => Number.isFinite(n) && n >= 0 && n <= 1)) throw new Error('Invalid panel impact');
     if (impulse > 0) this.impulseVersion++;
@@ -317,10 +330,11 @@ export class DeformablePanel {
     }
     if(profile){profile.integration+=performance.now()-stamp;stamp=performance.now();}
     // Sample once per node/tick, rather than querying the map in every XPBD
-    // iteration. Use the previous height to select the reachable road/deck.
+    // iteration. Use the previous height to select the reachable road/deck, or the ground the node
+    // last stood on when it has been pushed below that: a sunken node keeps its road.
     const groundStart=profile?performance.now():0;
     for (let i = 0; i < p.length; i += 3)
-      this.ground[i / 3] = this.groundHeight(p[i], p[i + 2], this.previous[i + 1]) + PANEL_GROUND_CLEARANCE;
+      this.ground[i / 3] = this.groundHeight(p[i], p[i + 2], Math.max(this.previous[i + 1], this.ground[i / 3] - PANEL_GROUND_CLEARANCE)) + PANEL_GROUND_CLEARANCE;
     if(profile)profile.groundMs+=performance.now()-groundStart;
     const incoming = this.incoming, contacts = this.stepContacts; contacts.clear();
     if (!kernel) for (let i = 0; i < p.length; i++) incoming[i] = (p[i] - this.previous[i]) / dt;
@@ -407,7 +421,7 @@ export class DeformablePanel {
     const planes=kernel?.rorPlanes??work.planes;planes.fill(0);this.stepContacts.clear();this.collisionImpact=undefined;
     this.previous.set(p);this.incoming.set(this.velocities);
     let stamp=profile?performance.now():0;
-    for(let i=0;i<p.length;i+=3){this.ground[i/3]=this.groundHeight(p[i],p[i+2],p[i+1])+PANEL_GROUND_CLEARANCE;for(let a=0;a<3;a++)work.predicted[i+a]=p[i+a]+this.velocities[i+a]*dt;}
+    for(let i=0;i<p.length;i+=3){this.ground[i/3]=this.groundHeight(p[i],p[i+2],Math.max(p[i+1],this.ground[i/3]-PANEL_GROUND_CLEARANCE))+PANEL_GROUND_CLEARANCE;for(let a=0;a<3;a++)work.predicted[i+a]=p[i+a]+this.velocities[i+a]*dt;}
     if(profile){profile.groundMs+=performance.now()-stamp;stamp=performance.now();}
     // Build a sparse contact manifold once, outside the 2000-Hz beam loop.
     // The native loop applies its planes at every microstep; an exact sweep

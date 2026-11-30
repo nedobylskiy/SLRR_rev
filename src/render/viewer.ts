@@ -2844,6 +2844,14 @@ export class Viewer {
     };
     const pointerUp = (event: PointerEvent) => { if (event.pointerType === 'touch') fingers.up(event.pointerId); if (mousePointer === event.pointerId) releaseMouse(); };
     const contextMenu = (event: MouseEvent) => { if (java) event.preventDefault(); };
+    // The original follow camera zooms with the mouse wheel inside its `dist` range; the Java
+    // cursor is not camera-controlled while driving, so the wheel scales the chase distance here,
+    // like a pinch on touch screens.
+    const wheel = (event: WheelEvent) => {
+      if (!java || !event.deltaY) return;
+      event.preventDefault();
+      cameraZoom = clampZoom(cameraZoom * (event.deltaY > 0 ? 1.12 : 1 / 1.12));
+    };
     const release = () => { keys.clear(); last = undefined; releaseMouse(); fingers.clear(); };
     const visibility = () => { release(); vehicleAudio?.suspend(document.hidden); };
     const focus = () => { vehicleAudio?.activate(); canvas.focus({ preventScroll: true }); };
@@ -2851,7 +2859,7 @@ export class Viewer {
     canvas.tabIndex = 0; canvas.setAttribute('aria-label', 'Vehicle controls'); canvas.addEventListener('keydown', down); canvas.addEventListener('blur', release); canvas.addEventListener('pointerdown', focus);
     canvas.addEventListener('pointerdown', pointerDown); canvas.addEventListener('pointermove', pointerMove);
     canvas.addEventListener('pointerup', pointerUp); canvas.addEventListener('pointercancel', pointerUp);
-    canvas.addEventListener('lostpointercapture', pointerUp); canvas.addEventListener('contextmenu', contextMenu);
+    canvas.addEventListener('lostpointercapture', pointerUp); canvas.addEventListener('contextmenu', contextMenu); canvas.addEventListener('wheel', wheel, { passive: false });
     window.addEventListener('keyup', up); window.addEventListener('blur', release); document.addEventListener('visibilitychange', visibility);
     this.ground.visible = !track; this.grid.visible = false; this.driveGrid.visible = !track;
     this.model.position.set(0, 0, 0); this.model.scale.setScalar(1); this.syncWorld(softParts);
@@ -2972,6 +2980,13 @@ export class Viewer {
           else if (this.inertialCameraEnabled)
             inertialCamera.update(this.camera.position, this.controls.target, target, offset, seconds, 5, firstFrame || cameraWasInternal);
           else followCamera.update(this.camera.position, this.controls.target, target, offset, seconds, mode === 1 ? 5 : 9, firstFrame);
+          // An orbit pitched down (more so zoomed out) would sink the camera under the road, where
+          // the one-sided body vanishes and only the driver and pedals are left in view.
+          const terrain = crash instanceof Vehicle3D ? crash.terrain : track?.terrain;
+          if (terrain) {
+            const floor = terrain.height(this.camera.position.x, this.camera.position.z, target.y) + 0.3;
+            if (floor > -999 && this.camera.position.y < floor) this.camera.position.y = floor;
+          }
           cameraWasInternal = false;
           this.camera.lookAt(this.controls.target);
         }
@@ -3008,7 +3023,7 @@ export class Viewer {
       canvas.removeEventListener('keydown', down); canvas.removeEventListener('blur', release); canvas.removeEventListener('pointerdown', focus);
       canvas.removeEventListener('pointerdown', pointerDown); canvas.removeEventListener('pointermove', pointerMove);
       canvas.removeEventListener('pointerup', pointerUp); canvas.removeEventListener('pointercancel', pointerUp);
-      canvas.removeEventListener('lostpointercapture', pointerUp); canvas.removeEventListener('contextmenu', contextMenu);
+      canvas.removeEventListener('lostpointercapture', pointerUp); canvas.removeEventListener('contextmenu', contextMenu); canvas.removeEventListener('wheel', wheel);
       window.removeEventListener('keyup', up); window.removeEventListener('blur', release); document.removeEventListener('visibilitychange', visibility);
       canvas.removeAttribute('tabindex'); canvas.removeAttribute('aria-label'); keys.clear(); fingers.clear(); canvas.style.touchAction = touchAction;
       if (java) this.controls.enabled = true;

@@ -3,6 +3,17 @@ import { MAX_SPARK_CUES, SPARK_SCRAPE_SPEED, sparkCue, type SparkCue } from './s
 const SPARK_GROUND_NORMAL = new Vector3(0, 1, 0);
 /** How far (m) the coarse chassis box contact may be from real body metal and still spark. */
 const SPARK_BODY_REACH = 0.6;
+/** Hull vertices higher than this above the ground under the car's centre skip the ground test;
+ * points along hull edges skip everything above HULL_EDGE_REACH. */
+const HULL_GROUND_REACH = 0.8, HULL_EDGE_REACH = 0.35;
+/** Lateral skin (m) of a hull point against map walls. */
+const HULL_WALL_SKIN = 0.05;
+/** How far above its query height MapTerrain still reports a surface (made for tyres on curbs). */
+const TERRAIN_STEP_REACH = 0.5;
+/** Body points and panel nodes take ground only up to this far above where they were last tick
+ * (a fast landing still lands); anything higher is the side of a curb, met as a wall. */
+const HULL_GROUND_STEP = 0.1;
+const PANEL_GROUND_STEP = 0.05;
 import {REFERENCE_PHYSICS_HZ,XPBD_ITERATIONS,COLLISION_GEOMETRY_HZ,DAMAGE_SAMPLE_HZ,physicsTickBudget} from './physics-timing';
 import { Box3, Matrix4, Quaternion, Vector3 } from 'three';
 import { CarCrashDemo } from './car-crash-demo';
@@ -19,6 +30,7 @@ import { FixedClock } from '../runtime/fixed-clock';
 import { DriveTelemetry } from './drive-telemetry';
 import type { MapCollision } from './map-collision';
 import {PanelCollisionSkin,RigidCollisionSkin} from './panel-collision-skin';
+import { evaluateHull, hullRecipe, type HullRecipe } from './hull-points';
 
 interface ReleaseGuard { axis: 0 | 1 | 2; sign: number; minimum: Float64Array; frame: Matrix4; inverse: Matrix4; normal: Vector3 }
 export interface SoftBodyPart { part: EnginePart; panel: DeformablePanel; activity: PanelActivity; center: Vector3; inverseBasis: Matrix4; root: boolean; guard?: ReleaseGuard; mountVersion?: number }
@@ -142,6 +154,7 @@ export class Vehicle3D extends CarCrashDemo {
   private rigidSurface?: TriangleSurface;
   private triangleSource?: number[];
   private surfaceCoordinates: number[] = [];
+  private hull?: { recipe: HullRecipe; version: number; local: Vector3[]; active: Uint8Array; world: Vector3[]; vertices: Vector3[] };
   private lastVelocity = new Vector3();
   private lastOmega = new Vector3();
   private surfaceDirty = false;
@@ -295,7 +308,10 @@ export class Vehicle3D extends CarCrashDemo {
     if (hood !== root) this.addSoft(hood, this.panel, false);
   }
   private addSoft(part: EnginePart, panel: DeformablePanel, root: boolean) {
-    panel.groundHeight = (x, z, fromY) => this.terrain.height(x, z, fromY);
+    // Terrain queries accept surfaces up to TERRAIN_STEP_REACH above `fromY`, so a tyre sees the
+    // curb it climbs. A panel node is no tyre: a curb top above where the node was is a wall beside
+    // it, not ground to lift it onto, or a sill next to a curb is crushed upwards at walking speed.
+    panel.groundHeight = (x, z, fromY) => this.terrain.height(x, z, fromY - TERRAIN_STEP_REACH + PANEL_GROUND_STEP);
     // Bind reference basis before moving targets into the world.
     const old = panel.positions.slice(); panel.reset();
     if (part === this.hood && part !== this.root) { const inverse = part.matrix().invert(); for (let i = 0; i < panel.positions.length; i += 3) new Vector3().fromArray(panel.positions, i).applyMatrix4(inverse).toArray(panel.positions, i); }
@@ -338,6 +354,7 @@ export class Vehicle3D extends CarCrashDemo {
     if (!part.definition.mechanics && !isWheel) {
       const skin=soft?new PanelCollisionSkin(soft.panel,triangles):undefined;
       this.geometry.push({part,triangles,skin,rigidSkin:!soft&&triangles.length?new RigidCollisionSkin(triangles):undefined,bindings:skin?.bindings});
+      this.hull=undefined;
     }
   }
   override setBodyTriangles(triangles: ArrayLike<number>) { super.setBodyTriangles(triangles, true); this.triangleSource = Array.from(triangles); this.rigidSurface = this.bodySurface;this.invalidateSurfaceCache(); this.configureStructure(); }
@@ -379,6 +396,70 @@ export class Vehicle3D extends CarCrashDemo {
     }else{super.setBodyTriangles(triangles,true);this.rigidSurface=this.bodySurface;this.timings.surfaceBuilds++;this.timings.surfaceTriangles+=count/9;this.timings.surfaceUpdates++;}
     if(this.bodySurface)this.bodySurface.profile=this.profileFrame?this.contactProfile:undefined;
     this.surfaceTick=this.clock.tick+1;this.timings.panelSurface+=performance.now()-started;
+  }
+  /** The car's contact points against the map in its root frame: the vertices and face samples of
+   * the physical hulls of every attached part, following dents and lost parts. Without
+   * registered hulls (bare test cars) the chassis box corners stand in. */
+  private hullPoints(): { local: readonly Vector3[]; active?: Uint8Array; vertexCount: number } {
+    const coordinates = this.hullCoordinates();
+    if (!coordinates) {
+      const b = this.body.bounds, local: Vector3[] = [];
+      for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) local.push(new Vector3(x, y, z));
+      return { local, vertexCount: 8 };
+    }
+    if (!this.hull || this.hull.recipe.coordinates !== coordinates.length) {
+      const recipe = hullRecipe(coordinates);
+      this.hull = { recipe, version: -1, local: [], active: new Uint8Array(recipe.triangle.length), world: Array.from({ length: recipe.triangle.length }, () => new Vector3()), vertices: [] };
+    }
+    if (this.hull.version !== this.hullVersion) { evaluateHull(this.hull.recipe, coordinates, this.hull.local, this.hull.active); this.hull.version = this.hullVersion; }
+    return { local: this.hull.local, active: this.hull.active, vertexCount: this.hull.recipe.vertexCount };
+  }
+  /** The physical hull triangles in the root frame, laid out like the body collision surface but
+   * kept apart from it: each part is rewritten only when it moved relative to the root, dented
+   * (panel shape changed) or came loose, so attached deformation never rebuilds the whole surface. */
+  private hullCoordinates(): number[] | undefined {
+    let count = 0;
+    for (const g of this.geometry) if (this.inHull(g)) count += g.triangles.length;
+    if (!count) return;
+    const out = this.hullBuffer, relative = new Matrix4();
+    if (out.length !== count) { out.length = count; out.fill(0); this.hullCache.clear(); }
+    let start = 0, inverse: Matrix4 | undefined;
+    for (const g of this.geometry) {
+      if (!this.inHull(g)) continue;
+      const length = g.triangles.length, connected = this.connected(g.part), soft = g.skin ? this.soft.get(g.part) : undefined;
+      const shape = soft ? soft.panel.shapeVersion : -1, local = connected ? this.relativeFrame(g.part, relative) : undefined, cached = this.hullCache.get(g);
+      const changed = !cached || cached.start !== start || cached.connected !== connected
+        || connected && (cached.shape !== shape || !g.skin && !sameCollisionFrame(cached.local, local!));
+      if (changed && length) {
+        if (!connected) out.fill(0, start, start + length);
+        else if (g.skin && soft) { inverse ??= this.root.matrix().invert(); g.skin.write(soft.panel, inverse, out, start, true); }
+        else g.rigidSkin!.write(local!, out, start);
+        this.hullCache.set(g, { start, connected, shape, local: local?.clone() });
+        this.hullVersion++;
+      }
+      start += length;
+    }
+    return out;
+  }
+  /** Parts with CFG physical bodies only: a part without any (exhaust pipes, radiator, steering
+   * wheel) gets a render-bounds box for car-to-car hits, but against the map that box is a slab
+   * that is not there; a long exhaust pipe's box spans the whole floor just above the road. */
+  private inHull(g: Geometry) { return g.part !== this.hood && !g.part.definition.mechanics && g.part.definition.config.bodies.length > 0; }
+  private readonly hullBefore = new Vector3();
+  /** Per hull point: the ground height found under it last tick (-1000: none). */
+  private hullSupport = new Float64Array(0);
+  private readonly hullBuffer: number[] = [];
+  private readonly hullCache = new Map<Geometry, { start: number; connected: boolean; shape: number; local?: Matrix4 }>();
+  private hullVersion = 0;
+  private readonly groundCandidates: { index: number; height: number; normal: Vector3; x: number; z: number }[] = [];
+  private readonly wallCandidates: number[] = [];
+  private readonly vertexBuffer: Vector3[] = [];
+  /** World positions of the active hull vertices, for convex tests against map boxes. */
+  private hullVertices(local: readonly Vector3[], active: Uint8Array, count: number, matrix: Matrix4): Vector3[] {
+    const out = this.vertexBuffer; let n = 0;
+    for (let i = 0; i < count; i++) if (active[i]) { if (n >= out.length) out.push(new Vector3()); out[n++].copy(local[i]).applyMatrix4(matrix); }
+    out.length = n;
+    return out;
   }
   private connected(part: EnginePart) { for (let p: EnginePart | undefined = part; p; p = p.parent) if (p === this.root) return true; return false; }
   private subtreeMass(part: EnginePart): number { let total = mass(part); for (const child of part.children.values()) total += this.subtreeMass(child); return total; }
@@ -442,10 +523,17 @@ export class Vehicle3D extends CarCrashDemo {
     for(let tick=0;tick<Math.ceil(1.5/dt);tick++){
       this.suspension.step(dt,{throttle:0,steer:0,brake:false});
       this.body.integrate(dt);
-      for(const point of this.body.corners()){
-        const height=this.terrain.height(point.x,point.z,point.y);
-        if(point.y<height)this.body.contact(point,this.terrain.normal(point.x,point.z,point.y),height-point.y,0);
+      const hull=this.hullPoints(),matrix=this.body.matrix(),point=new Vector3();let deepest=0,at:Vector3|undefined,normal:Vector3|undefined;
+      for(let i=0;i<hull.local.length;i++){
+        if(hull.active&&!hull.active[i])continue;
+        point.copy(hull.local[i]).applyMatrix4(matrix);
+        const height=this.terrain.height(point.x,point.z,point.y+.3);
+        if(point.y>=height)continue;
+        const n=this.terrain.normal(point.x,point.z,point.y+.3);
+        this.body.contact(point,n,height-point.y,0,0.6,false);
+        if(height-point.y>deepest){deepest=height-point.y;at=point.clone();normal=n;}
       }
+      if(at&&normal)this.body.pushOut(at,normal,deepest*.6);
       this.syncBody();
     }
     this.body.velocity.set(0,0,0);this.body.setAngularVelocity(new Vector3());
@@ -678,47 +766,91 @@ export class Vehicle3D extends CarCrashDemo {
       this.timings.suspension += performance.now() - sectionStart; sectionStart = performance.now();
       const incomingVelocity = this.body.velocity.clone(), incomingOmega = this.body.omega, predicted = this.body.matrix();
       const obstacle = new Box3(new Vector3(...this.obstacle.min), new Vector3(...this.obstacle.max));
-      for (let iteration = 0; iteration < 4; iteration++) {
-        for (const p of this.body.corners()) {
-          const height = this.terrain.height(p.x, p.z, p.y); if (p.y < height) {
-            const normal = this.terrain.normal(p.x, p.z, p.y), pointVelocity = this.body.pointVelocity(p);
-            const speed = Math.max(0, -pointVelocity.dot(normal));
-            const j = this.body.contact(p, normal, height - p.y, 0.12);
-            this.recordCollision(j, p, speed);
-            // A chassis corner on the ground is the body scraping the road.
-            if (iteration === 0) this.recordSpark(p, normal, pointVelocity, speed, true);
-            // Coarse chassis corners also resolve routine contact with uneven terrain.
-            // Only a genuinely hard landing should transfer that correction into body deformation.
-            if (speed > 8 && j.length() > this.body.mass * 0.5)
-              this.soft.get(this.root)?.panel.impulseAt(j.clone().multiplyScalar(0.02).toArray() as Triple, p.toArray() as Triple);
+      const hull = this.hullPoints(), local = hull.local, world = this.hull?.world ?? local.map(() => new Vector3());
+      const fallback = !hull.active;
+      // Broad phase once per tick: which points are near the ground, and near a map wall.
+      const ground = this.groundCandidates, walls = this.wallCandidates;
+      ground.length = 0; walls.length = 0;
+      {
+        const matrix = this.body.matrix(), position = this.body.position;
+        const below = this.terrain.height(position.x, position.z, position.y);
+        if (this.hullSupport.length !== local.length) this.hullSupport = new Float64Array(local.length).fill(-1000);
+        const support = this.hullSupport;
+        for (let i = 0; i < local.length; i++) {
+          if (hull.active && !hull.active[i]) continue;
+          const p = world[i].copy(local[i]).applyMatrix4(matrix), vertex = i < hull.vertexCount;
+          // Points along hull edges only matter right at the ground (sills, floor, bumper lips on a
+          // curb); hull vertices also catch walls higher up.
+          const above = below > -999 ? p.y - below : 0;
+          const last = support[i];
+          support[i] = -1000;
+          if (!vertex && above > HULL_EDGE_REACH) continue;
+          if (above <= HULL_GROUND_REACH) {
+            // From where the point was, or from the ground it last stood on if it has since been
+            // pushed deeper (a hard landing, a roll): a sunken point keeps its road under it.
+            const from = Math.max(Math.min(p.y, this.hullBefore.copy(local[i]).applyMatrix4(previous).y), last > -999 ? last : -Infinity) - TERRAIN_STEP_REACH + HULL_GROUND_STEP;
+            const hit = this.terrain.sample?.(p.x, p.z, from), height = hit ? hit.height : this.terrain.height(p.x, p.z, from);
+            support[i] = height;
+            if (height > -999 && p.y < height + .25) ground.push({ index: i, height, normal: hit?.normal ?? this.terrain.normal(p.x, p.z, p.y), x: p.x, z: p.z });
           }
-          // The 20 cm lateral probe must not erase the clearance under the body:
-          // a curb below the chassis is wheel support, not a bumper collision.
-          const wall = this.mapCollision?.contact(p, 0.2, false, 0.02);
-          if (wall) {
-            const pointVelocity = this.body.pointVelocity(wall.point), speed = Math.max(0, -pointVelocity.dot(wall.normal));
-            if (iteration === 0) this.recordSpark(wall.point, wall.normal, pointVelocity, speed, true);
-            const j=this.body.contact(wall.point, wall.normal, wall.depth, 0.18);
-            this.recordCollision(j, wall.point, speed);
-            this.impactSpeed=Math.max(this.impactSpeed,speed);
-            this.reboundSpeed=Math.max(this.reboundSpeed,this.body.velocity.length());
-            this.damageImpact(j,wall.point,wall.bounds,predicted,previous);
-          }
+          if (this.mapCollision?.contact(p, fallback ? .3 : .25, false, .1)) walls.push(i);
         }
-        const mapBody = this.mapCollision?.bodyContact(this.body);
+      }
+      const press = new Vector3(), pressNormal = new Vector3();
+      for (let iteration = 0; iteration < 4; iteration++) {
+        const matrix = this.body.matrix();
+        // Every contact point gets its velocity impulse; the position is corrected once per pass,
+        // at the depth-weighted centre of the contacts by the deepest one, so a dozen floor points
+        // on the road do not each push the car out by their own depth.
+        let weight = 0, deepest = 0; press.set(0, 0, 0); pressNormal.set(0, 0, 0);
+        for (const g of ground) {
+          const p = world[g.index].copy(local[g.index]).applyMatrix4(matrix);
+          const height = g.height - (g.normal.x * (p.x - g.x) + g.normal.z * (p.z - g.z)) / g.normal.y, depth = (height - p.y) * g.normal.y;
+          if (depth <= 0) continue;
+          const normal = g.normal, pointVelocity = this.body.pointVelocity(p);
+          const speed = Math.max(0, -pointVelocity.dot(normal));
+          const j = this.body.contact(p, normal, depth, 0.12, 0.6, false);
+          this.recordCollision(j, p, speed);
+          // A hull point on the ground is the body scraping the road.
+          if (iteration === 0) this.recordSpark(p, normal, pointVelocity, speed, fallback);
+          // Routine contact with uneven terrain stays rigid; only a genuinely hard landing dents the body.
+          if (speed > 8 && j.length() > this.body.mass * 0.5)
+            this.soft.get(this.root)?.panel.impulseAt(j.clone().multiplyScalar(0.02).toArray() as Triple, p.toArray() as Triple);
+          weight += depth; deepest = Math.max(deepest, depth); press.addScaledVector(p, depth); pressNormal.addScaledVector(normal, depth);
+        }
+        if (deepest > .001) this.body.pushOut(press.multiplyScalar(1 / weight), pressNormal.normalize(), (deepest - .001) * .6);
+        weight = 0; deepest = 0; press.set(0, 0, 0); pressNormal.set(0, 0, 0);
+        for (const index of walls) {
+          const p = world[index].copy(local[index]).applyMatrix4(matrix);
+          // The box corners need a broad lateral probe; real hull points only a thin skin. Neither may
+          // reach down through the ground clearance: a curb below the body is wheel support.
+          const wall = this.mapCollision?.contact(p, fallback ? 0.2 : HULL_WALL_SKIN, false, 0.02);
+          if (!wall) continue;
+          const pointVelocity = this.body.pointVelocity(wall.point), speed = Math.max(0, -pointVelocity.dot(wall.normal));
+          if (iteration === 0) this.recordSpark(wall.point, wall.normal, pointVelocity, speed, fallback);
+          const j=this.body.contact(wall.point, wall.normal, wall.depth, 0.18, 0.6, false);
+          this.recordCollision(j, wall.point, speed);
+          this.impactSpeed=Math.max(this.impactSpeed,speed);
+          this.reboundSpeed=Math.max(this.reboundSpeed,this.body.velocity.length());
+          this.damageImpact(j,wall.point,wall.bounds,predicted,previous);
+          weight += wall.depth; deepest = Math.max(deepest, wall.depth); press.addScaledVector(wall.point, wall.depth); pressNormal.addScaledVector(wall.normal, wall.depth);
+        }
+        if (deepest > .001 && pressNormal.lengthSq() > 1e-12) this.body.pushOut(press.multiplyScalar(1 / weight), pressNormal.normalize(), (deepest - .001) * .6);
+        const vertices = hull.active ? this.hullVertices(hull.local, hull.active, hull.vertexCount, this.body.matrix()) : undefined;
+        const mapBody = this.mapCollision?.bodyContact(this.body, vertices);
         if (mapBody) {
           const pointVelocity = this.body.pointVelocity(mapBody.point), speed = Math.max(0, -pointVelocity.dot(mapBody.normal));
-          if (iteration === 0) this.recordSpark(mapBody.point, mapBody.normal, pointVelocity, speed, true);
+          if (iteration === 0) this.recordSpark(mapBody.point, mapBody.normal, pointVelocity, speed, fallback);
           const j = this.body.contact(mapBody.point, mapBody.normal, mapBody.depth, 0.22);
           this.recordCollision(j, mapBody.point, speed);
           this.impactSpeed = Math.max(this.impactSpeed, speed);
           this.reboundSpeed = Math.max(this.reboundSpeed, this.body.velocity.length());
           this.damageImpact(j, mapBody.point, mapBody.bounds, predicted, previous);
         }
-        const c = boxContact(this.body, obstacle);
+        const c = boxContact(this.body, obstacle, vertices);
         if (c) {
           const pointVelocity = this.body.pointVelocity(c.point), speed = Math.max(0, -pointVelocity.dot(c.normal));
-          if (iteration === 0) this.recordSpark(c.point, c.normal, pointVelocity, speed, true);
+          if (iteration === 0) this.recordSpark(c.point, c.normal, pointVelocity, speed, fallback);
           const j = this.body.contact(c.point, c.normal, c.depth, 0.22);
           this.recordCollision(j, c.point, speed);
           this.impactSpeed = Math.max(this.impactSpeed, speed); this.reboundSpeed = Math.max(this.reboundSpeed, this.body.velocity.length());
