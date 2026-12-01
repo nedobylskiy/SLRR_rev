@@ -1,6 +1,6 @@
 // Refraction water: animated water with a real mirror reflection and refraction of what lies under
 // it, for the stock water textures (Viz = water).
-// Lives in mods/ of the engine (docs/script-mods.md); edit and reload the game.
+// Lives in mods/ of the engine (docs/script-mods.md); its settings are in mod.json.
 // Optional: put your own water.png next to this file to replace the stock texture as well.
 
 const WATER = /(^|\/)(sz1viz|sz1viza|viz_loop)\.dds$/;
@@ -100,7 +100,22 @@ const fragmentShader = /* glsl */ `
     #include <fog_fragment>
   }`;
 
-export default ({ render, three, path, log }) => {
+export default ({ render, three, path, log, settings }) => {
+  // One set of uniforms for every water material, so a setting changes all water at once.
+  const shared = {
+    refraction: { value: settings.get('refraction') },           // how far the waves shift the bottom (screen fraction per unit slope)
+    reflectionDistortion: { value: settings.get('distortion') }, // how much the waves break up the mirror image
+    waves: { value: settings.get('waves') },                     // wave height: 0 = mirror, 2 = choppy
+    waterColor: { value: new three.Color(settings.get('color')) }, // deep water colour (stored linear)
+    clarity: { value: settings.get('murk') },                    // higher = murkier (per metre of water)
+  };
+  settings.onChange((key, value) => {
+    if (key === 'color') shared.waterColor.value.set(value);
+    else if (key === 'distortion') shared.reflectionDistortion.value = value;
+    else if (key === 'murk') shared.clarity.value = value;
+    else if (shared[key]) shared[key].value = value;
+  });
+
   // Replace the stock texture too when the mod ships its own.
   const ownTexture = path('water.png');
   if (render.hasFile(ownTexture)) { render.replaceTexture(WATER, ownTexture); log(`using ${ownTexture}`); }
@@ -116,12 +131,8 @@ export default ({ render, three, path, log }) => {
       uniforms: {
         ...three.UniformsUtils.clone(three.UniformsLib.fog),
         map: { value: map },
-        refraction: { value: 0.1 },           // how far the waves shift the bottom (screen fraction per unit slope)
-        reflectionDistortion: { value: 0.25 }, // how much the waves break up the mirror image
-        waves: { value: 1.0 },                 // wave height: 0 = mirror, 2 = choppy
+        ...shared,
         wind: { value: new three.Vector2(0.8, 0.6) }, // direction the ripples run in (x, z)
-        waterColor: { value: new three.Color(0.05, 0.12, 0.11) }, // linear RGB of deep water
-        clarity: { value: 0.9 },               // higher = murkier (per metre of water)
         skyColor: { value: new three.Color(0.45, 0.55, 0.65) },   // used when the camera is under water
         // The shared uniform objects themselves, not copies: the game updates them every frame.
         ...uniforms,

@@ -8,12 +8,61 @@ Mods can also replace textures and materials and add shaders: see [render-mods.m
 
 The API lives in the [`slrr-jvm`](../packages/slrr-jvm/README.md#method-hooks) package. The game side is in [script-mods.ts](../src/runtime/script-mods.ts).
 
+## A mod folder
+
+Every mod is a folder in the engine's `mods` folder with a `mod.json` and an entry script:
+
+```
+mods/
+  no-police-fines/
+    mod.json
+    index.js
+  sprite-grass/
+    mod.json
+    index.js
+    grass.png        (the mod's own files: textures, data)
+```
+
+`mod.json` describes the mod:
+
+```json
+{
+  "name": "No police fines",
+  "description": "Police stops cost nothing.",
+  "author": "you",
+  "version": "1.0.0",
+  "gameVersion": "2.2.1",
+  "main": "index.js",
+  "enabled": true,
+  "settings": []
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | shown in the Mods list. The only required field |
+| `description`, `author`, `version` | shown in the Mods list |
+| `gameVersion` | game version the mod was made for: `"2.2.1"`, `"2.2"` (any 2.2.x) or `"*"`. This engine plays stock 2.2.1. A mod made for another version still loads, with a warning in the log and the Mods list |
+| `main` | entry script inside the folder; `index.js` when left out |
+| `enabled` | `false` ships the mod switched off: the player turns it on in the Mods list |
+| `settings` | the mod's settings, see [Settings](#settings) |
+
+The folder name is the mod's id: settings are saved under it. The entry script is an ES module whose default export is the mod function. Relative `import` between mod files is not supported, so bundle a multi-file mod into one module. A script directly in `mods/` (`mods/x.js`) or a folder without `mod.json` is reported in the log and does not run.
+
+```js
+// mods/no-police-fines/index.js
+export default ({ hooks, log }) => {
+  hooks.replace('java.game.Vehicle.calcPoliceFine', call => call.value(0));
+  log('police fines disabled');
+};
+```
+
 ## Where mods come from
 
 Mods are loaded once per game boot, after the host natives are registered and before the first Java class runs. They load in this order:
 
-1. **Page mods.** Functions in `globalThis.slrrMods`, in array order. A page, a userscript, an embedding app or the standalone client puts them there before the game boots.
-2. **Folder mods.** In the engine's `mods` folder, every `<name>.js` file and every `<name>/index.js` (or `.mjs`), in name order. Each is an ES module whose default export is the mod function. A mod folder can hold its other files next to `index.js` (textures, data); only `index.js` runs. Relative `import` between mod files is not supported, so bundle a multi-file mod into one module.
+1. **Page mods.** Functions in `globalThis.slrrMods`, in array order. A page, a userscript, an embedding app or the standalone client puts them there before the game boots. They have no `mod.json`.
+2. **Folder mods.** Every `mods/<id>/mod.json`, in folder name order, unless the player switched the mod off.
 
 Mods belong to this engine, not to the game. The bundled ones live in `mods/` at the root of this repository. Where the running game takes them from depends on how it runs:
 
@@ -25,17 +74,9 @@ Mods belong to this engine, not to the game. The bundled ones live in `mods/` at
 | online page (a game folder opened in the browser) | downloaded from the site: the web build publishes `mods/` next to the page with a `mods/index.json` list |
 | any local host | the folder in the `SLRR_MODS_DIR` environment variable, if set |
 
-In every case the game sees the mods as `mods/...` in its asset catalog, so `path()`, `render.hasFile()` and `render.loadTexture()` work the same everywhere. Except on Android, a `mods` folder inside the game folder is ignored. A mod file is read only once the game asks for it, so the online page downloads `index.js` of each mod at boot and its textures when the mod loads them.
+In every case the game sees the mods as `mods/...` in its asset catalog, so `path()`, `render.hasFile()` and `render.loadTexture()` work the same everywhere. Except on Android, a `mods` folder inside the game folder is ignored. A mod file is read only once the game asks for it, so the online page downloads `mod.json` and the entry script of each mod at boot and its textures when the mod loads them.
 
-A mod that throws is reported in the Java event log and skipped. The other mods still load.
-
-```js
-// mods/no-police-fines.js
-export default ({ hooks, log }) => {
-  hooks.replace('java.game.Vehicle.calcPoliceFine', call => call.value(0));
-  log('police fines disabled');
-};
-```
+A mod that throws is reported in the Java event log, marked failed in the Mods list and skipped. The other mods still load.
 
 The mod function receives:
 
@@ -45,13 +86,82 @@ The mod function receives:
 | `natives` | the native registry: add host methods with `register` / `registerAsync` |
 | `jvm` | the `SlrrJvm` instance (`invokeAsync`, `constructAsync`, `get`, `set`, …) |
 | `jv(type, value)`, `nil()` | build Java values |
+| `settings` | this mod's settings: `get`, `set`, `values`, `onChange`, `define` ([Settings](#settings)) |
+| `osd` | text, panels, images and buttons over the game ([Drawing over the game](#drawing-over-the-game)) |
 | `render` | textures, materials, shaders and per-frame code of the renderer ([render-mods.md](render-mods.md)) |
 | `three` | the game's three.js, for building materials and textures |
-| `path(file)` | a path next to this mod: `path('water.png')` in `mods/water/index.js` is `mods/water/water.png` |
-| `mod` | this mod's name (file path or function name) |
+| `path(file)` | a path inside this mod's folder: `path('water.png')` in `mods/water/` is `mods/water/water.png` |
+| `mod` | this mod's id (folder name, or the function name of a page mod) |
+| `manifest` | this mod's `mod.json`, checked, with defaults filled in |
 | `log(text)` | writes to the game's Java event log |
 
 The mod function may be `async`. The game waits for it before starting Java.
+
+## Settings
+
+A mod lists its settings in `mod.json`. The engine shows them, with the mod's name, author, version and target game version, in the **Mods** section of the settings window (the gear button on touch screens) and of the debug panel ("Graphics / map debug"). The player's values are saved per mod and survive restarts. Every mod also gets an **Enabled** switch there; it applies from the next game start.
+
+```json
+"settings": [
+  { "key": "enabled", "type": "boolean", "label": "Show grass", "default": true },
+  { "key": "radius", "type": "number", "label": "Radius, m", "min": 15, "max": 120, "step": 1, "default": 55 },
+  { "key": "shape", "type": "select", "label": "Tuft shape", "options": ["cross", { "value": "star", "label": "Star" }], "default": "cross" },
+  { "key": "color", "type": "color", "label": "Colour", "default": "#a0a86c" },
+  { "key": "server", "type": "text", "label": "Server", "default": "" },
+  { "key": "wind", "type": "number", "label": "Wind", "min": 0, "max": 3, "default": 1, "show": "debug" }
+]
+```
+
+| Field | Meaning |
+|---|---|
+| `key` | name the mod reads the value by |
+| `type` | `boolean` (checkbox), `number` (slider; needs `min` and `max`, `step` is optional), `select` (list; needs `options`), `color` (`#rrggbb`), `text` |
+| `label`, `description` | text of the control and its tooltip |
+| `default` | value until the player changes it |
+| `show` | `both` (default), `config` (settings window only) or `debug` (debug panel only) |
+
+A malformed setting is reported in the log and left out; the mod still loads. Values out of range are clamped and snapped to `step`.
+
+The mod reads and watches its values. Apply a change live where you can, so the player sees the effect while moving the slider:
+
+```js
+export default ({ settings }) => {
+  let radius = settings.get('radius');
+  settings.onChange((key, value) => {
+    if (key === 'radius') radius = value;
+  });
+  // Settings known only at run time (a list of servers, say) are declared the same way as in mod.json:
+  settings.define([{ key: 'region', type: 'select', options: ['eu', 'us'], default: 'eu' }]);
+};
+```
+
+`settings.set(key, value)` changes a value from the mod itself (from an OSD button, say); it is saved and the controls follow.
+
+## Drawing over the game
+
+`osd` draws over the game in the game's own OSD space: `x` and `y` run from -1 to 1 across a 16:9 screen, `y` points down and `0, 0` is the centre. Text is placed by its top-left corner (`align: 'center'` or `'right'` move the anchor); rectangles and buttons by their centre, with width and height in the same units. Items scale with the window. They are not part of the Java OSD: the game neither sees nor removes them, and they go away when the game restarts. "Hide game UI" hides them too.
+
+```js
+export default ({ osd, settings, path }) => {
+  const panel = osd.rect(0.75, -0.85, 0.4, 0.15, { color: '#0b1014b3' });
+  const label = osd.text('Ready', 0.58, -0.9, { color: '#9cf5c8', size: 0.03 });
+  const logo = osd.rect(-0.9, -0.85, 0.1, 0.1, { image: path('logo.png') });
+  osd.button('Reset', 0.85, -0.85, 0.12, 0.08, () => settings.set('radius', 55));
+  label.setText('Running');
+  panel.setPosition(0.7, -0.8, 0.5, 0.2);
+};
+```
+
+| Call | Draws |
+|---|---|
+| `osd.text(text, x, y, style?)` | text; `\n` starts a new line |
+| `osd.rect(x, y, width, height, style?)` | a filled panel, or an image with `style.image` |
+| `osd.button(label, x, y, width, height, onClick, style?)` | a clickable button; its click does not reach the game |
+| `osd.clear()`, `osd.hide()`, `osd.show()` | all items of this mod |
+
+Every call returns an item with `setText`, `setPosition(x, y, width?, height?)`, `setStyle(style)`, `show`, `hide`, `visible` and `remove`. `style` holds `color` (text colour, or the fill of a panel or button), `textColor` (text of a button), `size` (text height as a share of the screen height, 0.03 by default), `align`, `opacity`, `depth` (0 to 100, higher on top) and `image` (a file of the mod).
+
+The bundled `fps-meter` mod is a complete example. It ships switched off.
 
 ## Hook targets
 
@@ -270,7 +380,7 @@ Natives have to be registered before the Java class that calls them is loaded. M
 
 ## Writing mods in TypeScript
 
-The browser runs JavaScript, so compile a TypeScript mod to a single ES module (for example with `esbuild mod.ts --bundle --format=esm --outfile=mods/mod.js`). Types come from the repository:
+The browser runs JavaScript, so compile a TypeScript mod to a single ES module (for example with `esbuild mod.ts --bundle --format=esm --outfile=mods/my-mod/index.js`). Types come from the repository:
 
 ```ts
 import type { ScriptMod } from '../src/runtime/script-mods';
@@ -285,5 +395,5 @@ export default mod;
 
 - Constructors (`<init>`) and field reads/writes cannot be hooked.
 - The small helper interpreters for the debug main menu, part assembly and tyre scripts (`main-menu-runtime.ts`, `part-assembly.ts`, `tyre-java.ts`) do not go through the game JVM. Hooks only see the game's Java.
-- Mods load once per boot. Changing a mod file needs a reload.
+- Mods load once per boot. Changing a mod file, or switching a mod on or off, needs a game restart. Settings apply live when the mod handles `onChange`.
 - A folder mod is code from your own `mods` folder and has the same rights as the game page. Install mods you trust, as with any game mod.

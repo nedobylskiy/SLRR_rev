@@ -100,6 +100,7 @@ export class TouchToolbar {
   private placement: ToolbarPlacement;
   private grip?: { id: number; x: number; y: number; left: number; top: number; dragged: boolean };
   private unsubscribePostFx?: () => void;
+  private sections: (() => void)[] = [];
 
   constructor(private readonly container: HTMLElement, private readonly sink: TouchKeySink, private readonly storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = globalThis.localStorage,
     private readonly postFx: PostFxStore = postFxStore()) {
@@ -152,6 +153,14 @@ export class TouchToolbar {
       (this.panel.querySelector('[data-setting="bloom"]') as HTMLInputElement).checked = settings.bloom;
       (this.panel.querySelector('[data-setting="balance"]') as HTMLInputElement).checked = settings.balance;
     });
+  }
+
+  /** Add a block to the settings window above its Close button (mod settings); `mount` returns its cleanup. */
+  addSection(mount: (box: HTMLElement) => () => void): void {
+    const box = document.createElement('div'); box.className = 'touch-settings-section';
+    this.panel.querySelector('[data-action="close"]')!.before(box);
+    const cleanup = mount(box);
+    this.sections.push(() => { cleanup(); box.remove(); });
   }
 
   /** Driving shows the camera button and enables volume-key gear shifting. */
@@ -316,6 +325,7 @@ export class TouchToolbar {
     if (window.slrrHardwareKey === this.hardwareKey) window.slrrHardwareKey = undefined;
     this.driving = false; this.syncVolumeBridge();
     window.removeEventListener('resize', this.applyPlacement);
+    for (const cleanup of this.sections.splice(0)) cleanup();
     this.unsubscribePostFx?.(); this.root.remove(); this.panel.remove();
   }
 }

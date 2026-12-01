@@ -1,5 +1,5 @@
 // Sprite grass: billboard grass blades scattered over grass-textured ground around the camera,
-// the way open-world games draw grass. Lives in mods/ of the engine.
+// the way open-world games draw grass. Lives in mods/ of the engine; settings are in mod.json.
 // Optional: put grass.png (blades on a transparent background, bottom of the blades at the bottom
 // of the image) next to this file; otherwise the mod paints its own blade texture.
 
@@ -7,22 +7,20 @@
 const GROUND = /(^|\/)(area|grass\w*)\.dds$/;
 // Surfaces that cover the ground and must stay free of grass: water. Tufts under them are skipped.
 const COVER = /(^|\/)(sz1viz|sz1viza|viz_loop)\.dds$/;
-const RADIUS = 55;        // metres around the camera
-const DENSITY = 5;        // tufts per square metre
+// Radius, density, height, colour and wind are settings (mod.json), changed live from the settings
+// window or the debug panel. The blade colour multiplies the blade texture: match it to the ground
+// texture so the grass melts into the ground at the edge of the radius.
 const CELL = 12;          // scatter cell size, metres
-// Level of detail: full density up to FULL_RADIUS, then thinner with distance (to MIN_KEEP of the
-// tufts at the edge); far tufts grow to cover the gaps. Grass is most of the frame's triangles and
-// every tuft is alpha-tested, so this matters a lot on integrated GPUs.
-const FULL_RADIUS = 18;
+// Level of detail: full density up to FULL_SHARE of the radius, then thinner with distance (to
+// MIN_KEEP of the tufts at the edge); far tufts grow to cover the gaps. Grass is most of the frame's
+// triangles and every tuft is alpha-tested, so this matters a lot on integrated GPUs.
+const FULL_SHARE = 0.33;
 const MIN_KEEP = 0.2;
-const HEIGHT = 0.45;      // tuft height, metres
 const WIDTH = 0.7;        // tuft width, metres
-// Blade colour, multiplied with the blade texture: match it to the ground texture so the grass
-// melts into the ground at the edge of the radius. This olive suits the test track.
-const COLOR = 0xa0a86c;
 
-export default ({ render, three, path, log }) => {
+export default ({ render, three, path, log, settings }) => {
   const THREE = three;
+  let RADIUS = settings.get('radius'), DENSITY = settings.get('density'), FULL_RADIUS = RADIUS * FULL_SHARE;
 
   // --- Blade texture ------------------------------------------------------------------------
   const bladeTexture = render.hasFile(path('grass.png'))
@@ -33,7 +31,7 @@ export default ({ render, three, path, log }) => {
   const tuft = new THREE.BufferGeometry();
   const quad = angle => {
     const x = Math.cos(angle) * WIDTH / 2, z = Math.sin(angle) * WIDTH / 2;
-    return [[-x, 0, -z, 0, 0], [x, 0, z, 1, 0], [x, HEIGHT, z, 1, 1], [-x, HEIGHT, -z, 0, 1]];
+    return [[-x, 0, -z, 0, 0], [x, 0, z, 1, 0], [x, 1, z, 1, 1], [-x, 1, -z, 0, 1]]; // height 1, scaled in the shader
   };
   const corners = [...quad(0), ...quad(Math.PI / 2)];
   tuft.setAttribute('position', new THREE.Float32BufferAttribute(corners.flatMap(c => c.slice(0, 3)), 3));
@@ -41,27 +39,38 @@ export default ({ render, three, path, log }) => {
   tuft.setAttribute('normal', new THREE.Float32BufferAttribute(corners.flatMap(() => [0, 1, 0]), 3));
   tuft.setIndex([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
 
-  const capacity = Math.ceil(Math.PI * (RADIUS + CELL * 1.5) ** 2 * DENSITY);
   const geometry = new THREE.InstancedBufferGeometry().copy(tuft);
-  const instances = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 4), 4); // x, y, z, seed
-  instances.setUsage(THREE.DynamicDrawUsage);
-  geometry.setAttribute('grass', instances);
+  let instances;
+  // Room for every tuft within the radius; grows when the radius or density setting goes up.
+  const allocate = () => {
+    const capacity = Math.ceil(Math.PI * (RADIUS + CELL * 1.5) ** 2 * DENSITY);
+    if (instances && instances.count >= capacity) return;
+    instances = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 4), 4); // x, y, z, seed
+    instances.setUsage(THREE.DynamicDrawUsage);
+    geometry.dispose(); geometry.setAttribute('grass', instances);
+  };
+  allocate();
   geometry.instanceCount = 0;
 
+  // Shader values that follow the settings.
+  const uniforms = { radius: { value: RADIUS }, full: { value: FULL_RADIUS }, height: { value: settings.get('height') }, wind: { value: settings.get('wind') } };
+
   // --- Material: the engine's lighting and fog, plus wind, fade and colour variation --------------
-  const material = new THREE.MeshStandardMaterial({ color: COLOR, roughness: 1, metalness: 0, side: THREE.DoubleSide, alphaTest: 0.45 });
+  const material = new THREE.MeshStandardMaterial({ color: settings.get('color'), roughness: 1, metalness: 0, side: THREE.DoubleSide, alphaTest: 0.45 });
   bladeTexture.then(texture => { material.map = texture; material.needsUpdate = true; });
   material.onBeforeCompile = shader => {
     shader.uniforms.slrrTime = render.uniforms.slrrTime;
-    shader.uniforms.grassRadius = { value: RADIUS };
-    shader.uniforms.grassFull = { value: FULL_RADIUS };
+    shader.uniforms.grassRadius = uniforms.radius;
+    shader.uniforms.grassFull = uniforms.full;
+    shader.uniforms.grassHeight = uniforms.height;
+    shader.uniforms.grassWind = uniforms.wind;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
-        attribute vec4 grass; uniform float slrrTime; uniform float grassRadius; uniform float grassFull; varying vec3 vGrassTint;`)
+        attribute vec4 grass; uniform float slrrTime; uniform float grassRadius; uniform float grassFull; uniform float grassHeight; uniform float grassWind; varying vec3 vGrassTint;`)
       .replace('#include <begin_vertex>', `
         float seed = grass.w, angle = seed * 6.2831853;
         float c = cos(angle), s = sin(angle);
-        vec3 transformed = vec3(position.x * c - position.z * s, position.y, position.x * s + position.z * c);
+        vec3 transformed = vec3(position.x * c - position.z * s, position.y * grassHeight, position.x * s + position.z * c);
         float scale = 0.7 + 0.6 * fract(seed * 13.7);
         // Shrink to nothing towards the edge of the radius instead of popping.
         float away = distance(grass.xz, cameraPosition.xz);
@@ -70,7 +79,7 @@ export default ({ render, three, path, log }) => {
         scale *= mix(1.0, 1.6, smoothstep(grassFull, grassRadius * 0.8, away));
         transformed *= scale;
         float sway = sin(slrrTime * 1.6 + grass.x * 0.31 + grass.z * 0.23) + 0.5 * sin(slrrTime * 2.9 + grass.z * 0.7);
-        transformed.xz += vec2(0.07, 0.04) * sway * uv.y * scale;
+        transformed.xz += vec2(0.07, 0.04) * grassWind * sway * uv.y * scale;
         transformed += grass.xyz;
         vGrassTint = mix(vec3(0.72, 0.74, 0.66), vec3(1.0), uv.y) * (0.88 + 0.24 * fract(seed * 7.3));`)
       .replace('#include <project_vertex>', `vec4 mvPosition = viewMatrix * vec4(transformed, 1.0); gl_Position = projectionMatrix * mvPosition;`)
@@ -86,6 +95,20 @@ export default ({ render, three, path, log }) => {
   mesh.frustumCulled = false; // instances surround the camera
   mesh.receiveShadow = true;
   mesh.userData.slrrNoReflection = true; // not worth drawing again in water reflections
+  mesh.visible = settings.get('enabled');
+
+  settings.onChange((key, value) => {
+    if (key === 'enabled') mesh.visible = value;
+    else if (key === 'color') material.color.set(value);
+    else if (key === 'height') uniforms.height.value = value;
+    else if (key === 'wind') uniforms.wind.value = value;
+    else if (key === 'radius' || key === 'density') {
+      RADIUS = settings.get('radius'); DENSITY = settings.get('density'); FULL_RADIUS = RADIUS * FULL_SHARE;
+      uniforms.radius.value = RADIUS; uniforms.full.value = FULL_RADIUS;
+      if (key === 'density') cells.clear(); // cells hold the scatter of the old density
+      allocate(); lastCell = ''; // gather again on the next frame
+    }
+  });
 
   // --- Ground index: which grass triangles touch each cell ---------------------------------------
   let triangles = new Float32Array(0), grid = new Map(), cover = new Float32Array(0), coverGrid = new Map(), signature = '';
@@ -134,6 +157,7 @@ export default ({ render, three, path, log }) => {
   let lastCell = '', lastCheck = -Infinity;
   render.onFrame(({ scene, camera, time }) => {
     if (mesh.parent !== scene) scene.add(mesh);
+    if (!mesh.visible) return;
     // The map streams and changes: look for grass ground again every two seconds.
     if (time - lastCheck > 2) {
       lastCheck = time;

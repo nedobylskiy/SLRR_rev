@@ -140,15 +140,15 @@ Free PBR texture sets (ambientCG, Poly Haven) ship exactly these maps. A DirectX
 The mod matches the stock asphalt textures (`asphalt*.dds`, `asp_alap.dds`) and does this:
 
 ```js
-export default async ({ render, three, path }) => {
+export default async ({ render, three, path, settings }) => {
   if (render.hasFile(path('asphalt.png'))) render.replaceTexture(ASPHALT, path('asphalt.png'));
   const normal = await render.loadTexture(path('asphalt_normal.png'));
   render.patchMaterial(ASPHALT, ({ material }) => {
     const relief = normal.clone();
-    relief.repeat.copy(material.map.repeat).multiplyScalar(DETAIL_REPEAT); // finer than the colour texture
+    relief.repeat.copy(material.map.repeat).multiplyScalar(settings.get('detail')); // finer than the colour texture
     relief.needsUpdate = true;
     material.normalMap = relief;
-    material.normalScale.set(1, 1);
+    material.normalScale.setScalar(settings.get('relief'));
     material.roughness = 0.85;
     material.needsUpdate = true;
   });
@@ -156,7 +156,7 @@ export default async ({ render, three, path }) => {
 ```
 
 - **Async mod function.** The mod is `async` and awaits its textures. The game waits for mods before it builds any map, so the maps exist by the time the patcher runs.
-- **`DETAIL_REPEAT`.** SLRR stretches one asphalt image over a large area. Repeating the relief several times per colour repeat keeps the grain visible up close.
+- **Detail repeat** (a setting, like the relief strength). SLRR stretches one asphalt image over a large area. Repeating the relief several times per colour repeat keeps the grain visible up close.
 
 ![Test-track asphalt without (left) and with (right) a normal map; the test used a coarse procedural relief so it shows at screenshot size](media/render-mods-asphalt.jpg)
 
@@ -185,18 +185,26 @@ A mod can add geometry of its own. The [sprite-grass](../mods/sprite-grass/index
 
 It lives in `mods/sprite-grass/` of this repository; the standalone client needs a copy in its own `mods` folder. An optional `grass.png` next to `index.js` replaces the painted blade texture: blades on a transparent background, with their roots at the bottom of the image.
 
-Settings at the top of the file:
+Settings in `mod.json`, changed live in the Mods section of the settings window and the debug panel ([script-mods.md](script-mods.md#settings)):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| Show grass | on | draw the grass at all |
+| Radius | 55 m | grass is drawn this far from the camera |
+| Density | 5 | tufts per square metre |
+| Height | 0.45 m | tuft height (each tuft varies ±30 %) |
+| Colour | olive | multiplied with the blade texture; match it to the ground so the edge of the radius blends in |
+| Wind | 1 | how much the blades sway (debug panel only) |
+
+Constants at the top of the file:
 
 | Constant | Default | Meaning |
 |---|---|---|
 | `GROUND` | `area.dds`, `grass*.dds` | ground textures that get grass (`area.dds` is the test track's grass) |
 | `COVER` | stock water textures | surfaces over the ground that stay free of grass: tufts under water are skipped |
-| `RADIUS` | 55 m | grass is drawn this far from the camera |
-| `DENSITY` | 5 | tufts per square metre |
-| `FULL_RADIUS` | 18 m | full density up to here; further out the grass thins with the square of the distance and the remaining tufts grow to cover the gaps |
+| `FULL_SHARE` | 0.33 | full density up to this share of the radius; further out the grass thins with the square of the distance and the remaining tufts grow to cover the gaps |
 | `MIN_KEEP` | 0.2 | fraction of the tufts kept at the edge of the radius |
-| `HEIGHT`, `WIDTH` | 0.45 m, 0.7 m | tuft size (each tuft varies ±30 %) |
-| `COLOR` | olive | multiplied with the blade texture; match it to the ground so the edge of the radius blends in |
+| `WIDTH` | 0.7 m | tuft width |
 
 How it works, as a pattern for other scatter effects (stones, flowers, litter):
 
@@ -209,7 +217,7 @@ How it works, as a pattern for other scatter effects (stones, flowers, litter):
   - fade-out by shrinking near the radius;
   - an upward normal on both sides, so blades are lit like the ground under them.
 
-Cost on the test track with the defaults, standing in a field: about 17 500 tufts (70 000 triangles) and one extra draw call; without the distance thinning it was 52 000. The grass is marked `userData.slrrNoReflection`, so water does not draw it a second time. Moving into a new cell costs about 1–5 ms on the main thread. Every tuft is alpha-tested, which integrated GPUs pay for per pixel: lower `DENSITY`, `RADIUS` or `MIN_KEEP` there.
+Cost on the test track with the defaults, standing in a field: about 17 500 tufts (70 000 triangles) and one extra draw call; without the distance thinning it was 52 000. The grass is marked `userData.slrrNoReflection`, so water does not draw it a second time. Moving into a new cell costs about 1–5 ms on the main thread. Every tuft is alpha-tested, which integrated GPUs pay for per pixel: lower the density or the radius there.
 
 ## Shared uniforms and per-frame code
 
@@ -272,7 +280,7 @@ A mesh whose patcher called `useReflection()` is a horizontal mirror. Each frame
 
 ### Example: refraction water
 
-The full mod is [mods/refraction-water/index.js](../mods/refraction-water/index.js). It lives in `mods/refraction-water/` of this repository; the standalone client needs a copy in its own `mods` folder. It matches the stock water textures (`Viz_Loop.dds`, `sz1Viz.dds`, `sz1VizA.dds`; *víz* is Hungarian for water), which the test track uses. If you put a `water.png` into the mod folder, it also replaces the stock texture.
+The full mod is [mods/refraction-water/index.js](../mods/refraction-water/index.js). It lives in `mods/refraction-water/` of this repository; the standalone client needs a copy in its own `mods` folder. It matches the stock water textures (`Viz_Loop.dds`, `sz1Viz.dds`, `sz1VizA.dds`; *víz* is Hungarian for water), which the test track uses. If you put a `water.png` into the mod folder, it also replaces the stock texture. Wave height, deep water colour and murkiness are settings (refraction and reflection distortion too, in the debug panel); every water material shares one set of uniforms, so a change applies to all water at once.
 
 What it does:
 

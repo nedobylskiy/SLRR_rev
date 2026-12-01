@@ -2,6 +2,22 @@ import { jv, nil, type JavaMethodHooks, type JavaNativeRegistry, type JavaValue,
 import * as THREE from 'three';
 import { normalizePath, type Assets } from '../assets';
 import { renderMods, type RenderMods } from '../render/render-mods';
+import { ModOsdHost, type ModOsd } from '../osd/mod-osd';
+import { ENGINE_GAME_VERSION, gameVersionMatches, modRegistry, parseManifest, parseSettings,
+  type ModManifest, type ModRegistry, type ModSettingValue } from './mod-settings';
+
+/** A mod's own settings: declared in mod.json (or with `define`), shown in the settings window and
+ * the debug panel, saved per player. */
+export interface ModSettingsApi {
+  get(key: string): ModSettingValue | undefined;
+  set(key: string, value: ModSettingValue): void;
+  /** Every value by key. */
+  values(): Record<string, ModSettingValue>;
+  /** Called after the player (or the mod) changes a value. Returns a function that stops it. */
+  onChange(listener: (key: string, value: ModSettingValue) => void): () => void;
+  /** Declare more settings at run time, in the same form as mod.json's `settings`. */
+  define(settings: unknown[]): void;
+}
 
 /** What a script mod receives: the game's Java VM, its method hooks and native registry. */
 export interface ScriptModApi {
@@ -10,14 +26,19 @@ export interface ScriptModApi {
   readonly natives: JavaNativeRegistry;
   readonly jv: (type: string, value: unknown) => JavaValue;
   readonly nil: () => JavaValue;
-  /** Name of the mod being set up (file path or function name). */
+  /** The mod's id: its folder name (or the function name of a page mod). */
   readonly mod: string;
+  /** The mod's mod.json, checked and with defaults filled in. */
+  readonly manifest: Readonly<ModManifest>;
+  readonly settings: ModSettingsApi;
+  /** Text, rectangles, images and buttons over the game (src/osd/mod-osd.ts). */
+  readonly osd: ModOsd;
   /** Textures, materials, shaders and per-frame updates of the renderer (docs/render-mods.md). */
   readonly render: RenderMods;
   /** The game's three.js: build materials and textures with this instance, not another copy. */
   readonly three: typeof THREE;
-  /** A path next to this mod's file: `path('water.png')` in `mods/water/index.js` is
-   * `mods/water/water.png`. Page mods get the path unchanged. */
+  /** A path inside this mod's folder: `path('water.png')` in `mods/water/` is `mods/water/water.png`.
+   * Page mods get the path unchanged. */
   path(relative: string): string;
   /** Writes to the game's Java event log. */
   log(message: string): void;
@@ -33,35 +54,80 @@ declare global {
 
 export const SCRIPT_MOD_FOLDER = 'mods/';
 
+/** The OSD layer every mod draws on; the page attaches it to the game viewport. */
+export const modOsdHost = new ModOsdHost();
+
+const blankManifest = (id: string): ModManifest => ({ id, name: id, description: '', author: '', version: '', gameVersion: '', main: '', enabled: true, settings: [] });
+const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+
 /**
- * Runs script mods before the game's Java starts, so their hooks see the first call:
- * first functions a page placed in `globalThis.slrrMods`, then `mods/<name>.js` and `mods/<name>/index.js`
- * in name order. `mods/` is the engine's own folder, which the host (dev server or standalone client)
- * shows in the asset catalog in place of the game folder's. A failing mod is reported and skipped.
+ * Runs script mods before the game's Java starts, so their hooks see the first call: first functions
+ * a page placed in `globalThis.slrrMods`, then every `mods/<id>/` folder with a `mod.json`, in folder
+ * name order. `mods/` is the engine's own folder, which the host (dev server, standalone client or
+ * online page) shows in the asset catalog. A failing mod is reported and skipped; a mod the player
+ * switched off is listed but not run.
  */
 export async function loadScriptMods(jvm: SlrrJvm, assets: Assets, report: (level: 'info' | 'error', message: string) => void,
-  importModule: (code: string, path: string) => Promise<{ default?: unknown }> = importFromText): Promise<string[]> {
+  importModule: (code: string, path: string) => Promise<{ default?: unknown }> = importFromText,
+  registry: ModRegistry = modRegistry, osdHost: ModOsdHost = modOsdHost): Promise<string[]> {
   const loaded: string[] = [];
   renderMods.readFile = path => assets.read(path);
   renderMods.fileExists = path => assets.byPath.has(normalizePath(path));
-  const run = async (mod: unknown, name: string) => {
-    if (typeof mod !== 'function') { report('error', `Script mod ${name}: no default export function`); return; }
-    const folder = name.includes('/') ? name.slice(0, name.lastIndexOf('/') + 1) : '';
-    const api: ScriptModApi = { jvm, hooks: jvm.hooks, natives: jvm.natives, jv, nil, mod: name, render: renderMods, three: THREE,
-      path: relative => folder + relative.replace(/^\.\//, ''), log: message => report('info', `[${name}] ${message}`) };
-    try { await (mod as ScriptMod)(api); loaded.push(name); report('info', `Script mod loaded: ${name}`); }
-    catch (error) { report('error', `Script mod ${name}: ${error instanceof Error ? error.message : String(error)}`); }
+  osdHost.clear(); osdHost.setFileReader(path => assets.read(path));
+  registry.reset();
+  const fail = (id: string, text: string) => { registry.setState(id, 'failed', text); report('error', `Script mod ${id}: ${text}`); };
+  const run = async (mod: unknown, manifest: ModManifest, folder: string) => {
+    const id = manifest.id;
+    if (typeof mod !== 'function') { fail(id, 'no default export function'); return; }
+    const settings: ModSettingsApi = {
+      get: key => registry.value(id, key),
+      set: (key, value) => registry.set(id, key, value),
+      values: () => ({ ...registry.get(id)?.values }),
+      onChange: listener => registry.onChange(id, listener),
+      define: list => {
+        const problems: string[] = [];
+        registry.define(id, parseSettings(list, problems));
+        for (const problem of problems) report('error', `Script mod ${id}: ${problem}`);
+      },
+    };
+    const api: ScriptModApi = { jvm, hooks: jvm.hooks, natives: jvm.natives, jv, nil, mod: id, manifest, settings, osd: osdHost.forMod(id),
+      render: renderMods, three: THREE, path: relative => folder + relative.replace(/^\.\//, ''), log: text => report('info', `[${id}] ${text}`) };
+    try {
+      await (mod as ScriptMod)(api);
+      loaded.push(id); registry.setState(id, 'loaded');
+      report('info', `Script mod loaded: ${manifest.name}${manifest.version ? ' ' + manifest.version : ''} (${id})`);
+    } catch (error) { fail(id, message(error)); }
   };
-  for (const [index, mod] of (globalThis.slrrMods ?? []).entries()) await run(mod, mod.name || `slrrMods[${index}]`);
-  const files = [...assets.byPath.values()].map(asset => asset.path)
-    // `mods/name.js` or `mods/name/index.js`; other scripts inside a mod folder are its own files.
-    .filter(path => /^mods\/(?:[^/]+\.m?js|[^/]+\/index\.m?js)$/i.test(path))
-    .sort((a, b) => a.localeCompare(b));
-  for (const path of files) {
+  for (const [index, mod] of (globalThis.slrrMods ?? []).entries()) {
+    const manifest = { ...blankManifest(mod.name || `slrrMods[${index}]`), description: 'Added by the page' };
+    registry.add(manifest);
+    await run(mod, manifest, '');
+  }
+  const paths = [...assets.byPath.values()].map(asset => asset.path);
+  const manifests = new Map<string, string>(); // folder name -> its mod.json
+  for (const path of paths) { const match = /^mods\/([^/]+)\/mod\.json$/i.exec(path); if (match) manifests.set(match[1], path); }
+  // Scripts that look like mods but have no mod.json: say why they do not run.
+  for (const path of paths) {
+    const folder = /^mods\/([^/]+)\/index\.m?js$/i.exec(path);
+    if (/^mods\/[^/]+\.m?js$/i.test(path)) report('error', `Script mod ${path}: a mod needs its own folder with a mod.json (mods/<name>/mod.json)`);
+    else if (folder && !manifests.has(folder[1])) report('error', `Script mod mods/${folder[1]}/: no mod.json, skipped`);
+  }
+  for (const [id, manifestPath] of [...manifests].sort(([a], [b]) => a.localeCompare(b))) {
+    const folder = `mods/${id}/`, problems: string[] = [];
+    let manifest: ModManifest;
+    try { manifest = parseManifest(id, new TextDecoder().decode(await assets.read(manifestPath)), problems); }
+    catch (error) { registry.add(blankManifest(id), 'failed'); fail(id, message(error)); continue; }
+    if (manifest.gameVersion && !gameVersionMatches(manifest.gameVersion))
+      problems.push(`made for game ${manifest.gameVersion}, this engine plays ${ENGINE_GAME_VERSION}`);
+    registry.add(manifest, 'pending', problems);
+    for (const problem of problems) report('error', `Script mod ${id}: ${problem}`);
+    if (!registry.enabled(id)) { registry.setState(id, 'disabled'); report('info', `Script mod ${id}: switched off`); continue; }
+    const entry = folder + manifest.main;
+    if (!assets.byPath.has(normalizePath(entry))) { fail(id, `missing ${manifest.main}`); continue; }
     let module: { default?: unknown };
-    try { module = await importModule(new TextDecoder().decode(await assets.read(path)), path); }
-    catch (error) { report('error', `Script mod ${path}: ${error instanceof Error ? error.message : String(error)}`); continue; }
-    await run(module.default, path);
+    try { module = await importModule(new TextDecoder().decode(await assets.read(entry)), entry); }
+    catch (error) { fail(id, message(error)); continue; }
+    await run(module.default, manifest, folder);
   }
   return loaded;
 }

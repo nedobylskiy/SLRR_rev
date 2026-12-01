@@ -11,14 +11,25 @@
 const ASPHALT = /(^|\/)(asphalt\w*|asp_alap)\.dds$/;
 // The relief repeats this many times per repeat of the colour texture: SLRR stretches one asphalt
 // image over a large area, so a finer relief keeps grain visible up close.
-const DETAIL_REPEAT = 4;
-const NORMAL_STRENGTH = 1.0;
+// Both are settings in mod.json ("detail" and "relief"); materials follow them live.
 // Generated relief: size of the image, how many stone chips it holds, and how high they stand.
 const GENERATED_SIZE = 512;
 const CHIPS = 2600;
 const RELIEF = 6.0;
 
-export default async ({ render, three, path, log }) => {
+export default async ({ render, three, path, log, settings }) => {
+  const patched = []; // [material, colour map] of every asphalt material, for live setting changes
+  const repeat = (texture, map) => {
+    if (!texture) return;
+    if (map) { texture.repeat.copy(map.repeat).multiplyScalar(settings.get('detail')); texture.offset.copy(map.offset); }
+    else texture.repeat.setScalar(settings.get('detail'));
+  };
+  settings.onChange(key => {
+    for (const [material, map] of patched) {
+      if (key === 'relief') material.normalScale.setScalar(settings.get('relief'));
+      if (key === 'detail') { repeat(material.normalMap, map); repeat(material.roughnessMap, map); }
+    }
+  });
   if (render.hasFile(path('asphalt.png'))) render.replaceTexture(ASPHALT, path('asphalt.png'));
   // Loaded before the game starts building maps (the game waits for this async mod).
   let normal, roughness = null;
@@ -37,13 +48,13 @@ export default async ({ render, three, path, log }) => {
     // Clones share the GPU image; each gets the tiling of this mesh's colour texture.
     const tile = texture => {
       const copy = texture.clone();
-      if (material.map) { copy.repeat.copy(material.map.repeat).multiplyScalar(DETAIL_REPEAT); copy.offset.copy(material.map.offset); }
-      else copy.repeat.setScalar(DETAIL_REPEAT);
+      repeat(copy, material.map);
       copy.needsUpdate = true;
       return copy;
     };
     material.normalMap = tile(normal);
-    material.normalScale.set(NORMAL_STRENGTH, NORMAL_STRENGTH);
+    material.normalScale.setScalar(settings.get('relief'));
+    patched.push([material, material.map]);
     if (roughness) { material.roughnessMap = tile(roughness); material.roughness = 1; }
     else material.roughness = 0.85;
     material.metalness = 0;

@@ -1,0 +1,12 @@
+{
+  "name": "Asphalt detail",
+  "description": "Normal and roughness maps for the stock asphalt: generated stone chips, or your own asphalt_normal.png and asphalt_roughness.png.",
+  "author": "SLRR_rev",
+  "version": "1.1.0",
+  "gameVersion": "2.2.1",
+  "main": "index.js",
+  "settings": [
+    { "key": "relief", "type": "number", "label": "Relief strength", "min": 0, "max": 3, "step": 0.05, "default": 1 },
+    { "key": "detail", "type": "number", "label": "Detail repeat", "description": "Relief repeats per repeat of the colour texture", "min": 1, "max": 16, "step": 0.5, "default": 4, "show": "debug" }
+  ]
+}

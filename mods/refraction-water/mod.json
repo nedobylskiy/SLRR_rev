@@ -1,0 +1,15 @@
+{
+  "name": "Refraction water",
+  "description": "Animated water with a mirror reflection and refraction of what lies under it, for the stock water textures.",
+  "author": "SLRR_rev",
+  "version": "1.1.0",
+  "gameVersion": "2.2.1",
+  "main": "index.js",
+  "settings": [
+    { "key": "waves", "type": "number", "label": "Waves", "description": "0 = mirror, 2 = choppy", "min": 0, "max": 2.5, "step": 0.05, "default": 1 },
+    { "key": "color", "type": "color", "label": "Deep water colour", "default": "#3f625e" },
+    { "key": "murk", "type": "number", "label": "Murkiness", "description": "How fast the water takes its colour with depth (per metre)", "min": 0.05, "max": 4, "step": 0.05, "default": 0.9 },
+    { "key": "refraction", "type": "number", "label": "Refraction", "description": "How far the waves shift what lies under the water", "min": 0, "max": 0.3, "step": 0.01, "default": 0.1, "show": "debug" },
+    { "key": "distortion", "type": "number", "label": "Reflection distortion", "description": "How much the waves break up the mirror image", "min": 0, "max": 1, "step": 0.01, "default": 0.25, "show": "debug" }
+  ]
+}

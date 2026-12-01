@@ -10,6 +10,9 @@ import { JavaCarBrake } from './runtime/java-car-brake';
 import { TouchDrivingControls, mergeTouchInput, touchControlsEnabled } from './render/touch-driving';
 import { TouchToolbar } from './render/touch-toolbar';
 import { postFxStore, type PostFxSettings } from './render/post-fx-settings';
+import { mountModSettings } from './render/mod-settings-panel';
+import { modRegistry } from './runtime/mod-settings';
+import { modOsdHost } from './runtime/script-mods';
 import { javaSceneCamera } from './runtime/java-scene-camera';
 import { JavaSceneVehicles } from './render/java-vehicles';
 import { JavaPartPreviews } from './render/java-part-previews';
@@ -144,6 +147,7 @@ async function runGameBootNow() {
     // Mobile button bar for the whole game (menus too): keyboard, menu, camera, settings.
     const toolbar = new TouchToolbar(el('viewport'), result.input);
     touchToolbar = toolbar;
+    toolbar.addSection(box => mountModSettings(box, modRegistry, 'config'));
     disposeGameOsd = () => { toolbar.dispose(); if (touchToolbar === toolbar) touchToolbar = undefined; gameOsd.dispose(); };
   }
   result.parts.setPaintListener((id,color,strokes)=>{
@@ -726,6 +730,7 @@ async function openSkeletonPreview(id=0xa){
     status(`${resource.name} ready`);
   }catch(error){if(request===sequence){viewer.clear();status('Character load failed',true);el('details').textContent=String(error);}}
 }
+modOsdHost.attach(el('viewport'));
 const mapDebugPanel = document.createElement('details'); mapDebugPanel.className = 'map-debug-panel'; mapDebugPanel.hidden = true;
 const garageCarButton = textElement('button','Replace car: Einvagen 110 GTK') as HTMLButtonElement;
 garageCarButton.hidden = true;
@@ -1065,6 +1070,8 @@ const postFxReset = document.createElement('button'); postFxReset.type = 'button
 postFxReset.onclick = () => postFxStore().reset(); postFxOptions.append(postFxReset);
 postFxStore().subscribe(settings => { for (const control of postFxControls) control(settings); });
 mapDebugOptions.append(postFxOptions);
+// Engine mods: what each one declares in mod.json, its on/off switch and its settings.
+const modSettingsBox = textElement('div', '', 'post-fx-options'); mountModSettings(modSettingsBox, modRegistry, 'debug'); mapDebugOptions.append(modSettingsBox);
 mapDebugPanel.append(mapDebugOptions); el('scene-help').before(mapDebugPanel);
 const streamRangeLabel = document.createElement('label'); streamRangeLabel.className = 'map-stream-range';
 const streamRangeValue = textElement('span', ''), streamRangeInput = document.createElement('input');

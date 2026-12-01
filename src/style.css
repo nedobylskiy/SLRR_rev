@@ -666,10 +666,43 @@ body.game-mode.java-console-open #java-log{max-height:40vh}
 .touch-ime{position:absolute;left:0;bottom:0;width:1px;height:1px;opacity:0;border:0;padding:0;font-size:16px;pointer-events:none}
 .touch-settings{position:absolute;inset:0;z-index:20;display:grid;place-items:center;background:#000a}
 .touch-settings[hidden]{display:none}
-.touch-settings-box{width:min(78%,520px);display:flex;flex-direction:column;gap:14px;padding:18px 20px;border-radius:12px;background:#101a20f2;border:1px solid #59646d;color:#e5e9ed;font:600 clamp(12px,2.4vh,16px) Manrope,'Segoe UI',sans-serif}
+.touch-settings-box{max-height:90%;overflow:auto;box-sizing:border-box;width:min(78%,520px);display:flex;flex-direction:column;gap:14px;padding:18px 20px;border-radius:12px;background:#101a20f2;border:1px solid #59646d;color:#e5e9ed;font:600 clamp(12px,2.4vh,16px) Manrope,'Segoe UI',sans-serif}
 .touch-settings-box strong{color:#edab57;letter-spacing:.08em}
 .touch-settings-box label{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .touch-settings-box input[type=range]{flex:1 1 100%;accent-color:#edab57}
 .touch-settings-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .touch-settings-box button{padding:8px 14px;border-radius:8px;border:1px solid #8097a3;background:#0b1014;color:#f3f7f9;font:inherit}
 .touch-settings-check input{width:20px;height:20px;accent-color:#edab57}
+/* Engine mods: their OSD items over the game (src/osd/mod-osd.ts) and their settings (src/render/mod-settings-panel.ts). */
+.mod-osd-layer{position:absolute;inset:0;z-index:5;pointer-events:none;overflow:hidden}
+.game-ui-hidden .mod-osd-layer{visibility:hidden}
+.mod-osd-stage{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);overflow:hidden}
+.mod-osd-group[hidden],.mod-osd-item[hidden]{display:none}
+.mod-osd-item{position:absolute;box-sizing:border-box;line-height:1.15;font-family:inherit}
+.mod-osd-text{white-space:pre;color:#fff;text-shadow:0 1px 2px #000c}
+.mod-osd-text[data-align=center]{transform:translateX(-50%)}
+.mod-osd-text[data-align=right]{transform:translateX(-100%)}
+.mod-osd-item img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
+.mod-osd-button{pointer-events:auto;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0 .4em;border:1px solid #ffffff59;border-radius:.3em;background:#0b1014cc;color:#f3f7f9;overflow:hidden}
+.mod-osd-button:hover,.mod-osd-button:focus-visible{filter:brightness(1.25);outline:0}
+.mod-osd-label{position:relative}
+.mod-settings{display:flex;flex-direction:column;gap:6px}
+.mod-settings>strong{display:block}
+.mod-settings-empty{color:#a8b5bf;font-size:12px}
+.mod-settings-mod{border:1px solid #ffffff26;border-radius:4px;padding:4px 8px}
+.mod-settings-mod>summary{cursor:pointer;display:flex;flex-wrap:wrap;gap:6px;align-items:baseline}
+.mod-settings-meta{color:#a8b5bf;font-size:11px}
+.mod-settings-description{margin:4px 0;color:#c8d2d9;font-size:12px}
+.mod-settings-state{font-size:11px;padding:0 4px;border-radius:3px;background:#2b3a42}
+.mod-settings-state[data-state=failed]{background:#7a2b2b}
+.mod-settings-state[data-state=disabled]{background:#444}
+.mod-settings-warning,.mod-settings-error{font-size:11px;color:#f0c674;margin:2px 0}
+.mod-settings-error{color:#ff8a80}
+.mod-settings-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:3px 0}
+.mod-settings-row>span:first-child{min-width:7em}
+.mod-settings-row input[type=range]{flex:1;min-width:6em}
+.mod-settings-row input[type=checkbox]{width:auto;margin:0}
+.mod-settings-row output{min-width:3.5em;text-align:right;font-variant-numeric:tabular-nums}
+.mod-settings-actions{display:flex;gap:6px;margin-top:4px}
+.touch-settings-section .mod-settings-row>span:first-child{min-width:9em}
+.touch-settings-section .mod-settings-meta,.touch-settings-section .mod-settings-description{font-weight:400}
