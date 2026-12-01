@@ -1,0 +1,3 @@
+[submodule "packages/slrr-jvm"]
+	path = packages/slrr-jvm
+	url = https://github.com/nedobylskiy/SLRR-JVM.git

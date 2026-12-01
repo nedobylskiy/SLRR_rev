@@ -1,5 +1,5 @@
 import {
-  AdditiveBlending, FramebufferTexture, type Scene, HalfFloatType, LinearFilter, Mesh, NearestFilter, NoBlending, OrthographicCamera, PlaneGeometry,
+  AdditiveBlending, DepthTexture, FramebufferTexture, type Scene, HalfFloatType, LinearFilter, Mesh, NearestFilter, NoBlending, OrthographicCamera, PlaneGeometry,
   RGBAFormat, ShaderMaterial, UnsignedByteType, Vector2, WebGLRenderTarget,
   type Camera, type Object3D, type Texture, type TextureDataType, type WebGLRenderer,
 } from 'three';
@@ -174,7 +174,10 @@ export class PostProcessing {
   /** Draw the scene to the canvas, through the effects when any is on. */
   render(scene: Object3D, camera: Camera): void {
     const renderer = this.renderer;
-    if (!this.active) { this.renderScene(scene, camera, null); return; }
+    // Render mods that read the frame also want its depth, which only an offscreen target has: with
+    // effects off the frame still goes through it, and the composite only encodes it.
+    const effects = this.active;
+    if (!effects && !renderMods.sceneColorWanted) { this.renderScene(scene, camera, null); return; }
     this.allocate();
     const previousTarget = renderer.getRenderTarget(), autoReset = renderer.info.autoReset;
     renderer.setRenderTarget(this.scene!);
@@ -187,14 +190,15 @@ export class PostProcessing {
       const now = performance.now(), dt = this.lastTime ? Math.min(.25, (now - this.lastTime) / 1000) : 0;
       this.lastTime = now;
       // Log luminance needs a float target; without one only the highlight roll-off remains.
-      const source = this.scene!.texture, { bloom, balance } = this.settings, adapt = balance && this.scene!.texture.type === HalfFloatType;
+      const source = this.scene!.texture, bloom = effects && this.settings.bloom, balance = effects && this.settings.balance;
+      const adapt = balance && this.scene!.texture.type === HalfFloatType;
       if (bloom) this.renderBloom(source);
       if (adapt) this.renderAdaptation(source, dt);
       const u = this.composite.uniforms;
       u.tScene.value = source;
       u.tBloom.value = bloom ? this.levels[0].texture : null;
       u.bloomStrength.value = bloom ? this.settings.bloomStrength * bloomNormalization(this.levels.length, this.settings.bloomRadius) : 0;
-      u.exposure.value = this.settings.exposure;
+      u.exposure.value = effects ? this.settings.exposure : 1;
       u.balance.value = balance ? 1 : 0;
       u.balanceStrength.value = adapt ? this.settings.balanceStrength : 0;
       u.tAdapted.value = adapt ? this.adapted[this.adaptedIndex].texture : null;
@@ -214,7 +218,10 @@ export class PostProcessing {
     const size = renderer.getDrawingBufferSize(new Vector2());
     // A hidden canvas has a zero-sized drawing buffer: nothing to copy, nothing to see.
     if (!renderMods.sceneColorWanted || size.x < 1 || size.y < 1) { renderer.render(scene, camera); return; }
-    renderMods.assignSceneColorLayer(scene);
+    renderMods.assignSceneColorLayer(scene, camera);
+    renderMods.renderReflection(renderer, scene, camera, size.x, size.y, this.colorType());
+    const view = camera as Camera & { near?: number; far?: number };
+    if (view.near !== undefined && view.far !== undefined) renderMods.uniforms.slrrCameraNearFar.value.set(view.near, view.far);
     const mask = camera.layers.mask;
     camera.layers.disable(SCENE_COLOR_LAYER);
     try { renderer.render(scene, camera); } finally { camera.layers.mask = mask; }
@@ -231,6 +238,9 @@ export class PostProcessing {
       color = this.sceneCopy;
     }
     renderMods.uniforms.slrrSceneColor.value = color;
+    // The MSAA target resolves its depth into this texture too; the canvas depth cannot be read.
+    renderMods.uniforms.slrrSceneDepth.value = target?.depthTexture ?? null;
+    renderMods.uniforms.slrrSceneDepthAvailable.value = target?.depthTexture ? 1 : 0;
     renderMods.uniforms.slrrSceneColorLinear.value = target ? 1 : 0;
     const background = (scene as Scene).background ?? null, autoClear = renderer.autoClear, autoReset = renderer.info.autoReset, shadows = renderer.shadowMap.autoUpdate;
     if ((scene as Scene).isScene) (scene as Scene).background = null;
@@ -300,7 +310,9 @@ export class PostProcessing {
     const type = this.colorType();
     if (!this.scene) {
       const samples = Math.min(4, this.renderer.capabilities.maxSamples);
-      this.scene = new WebGLRenderTarget(size.x, size.y, { type, format: RGBAFormat, samples, minFilter: LinearFilter, magFilter: LinearFilter, depthBuffer: true });
+      this.scene = new WebGLRenderTarget(size.x, size.y, { type, format: RGBAFormat, samples, minFilter: LinearFilter, magFilter: LinearFilter, depthBuffer: true,
+        // Readable depth for render mods (water edges, soft particles).
+        depthTexture: new DepthTexture(size.x, size.y) });
       this.size.set(0, 0);
     }
     if (!size.equals(this.size)) {
