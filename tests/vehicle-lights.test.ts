@@ -2,7 +2,7 @@ import { Group, Mesh, MeshStandardMaterial, Texture } from 'three';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parsePartConfig, secondaryRenders } from '../src/formats/cfg';
-import { cfgRenderVisible, applyCfgRenderChannels, drivingLightMask, configureCfgLampEmission, cfgLampRenderFlags } from '../src/render/vehicle-lights';
+import { cfgRenderVisible, applyCfgRenderChannels, drivingLightMask, configureCfgLampEmission, cfgLampRenderFlags, poweredAssembly, partLightMask } from '../src/render/vehicle-lights';
 import { vehicleLight } from '../src/engine/vehicle-light';
 import { Assets } from '../src/assets';
 import type { RpkPack } from '../src/formats/rpk';
@@ -113,4 +113,19 @@ test('only switched lamp overlays emit their texture; the unlit base lens stays 
   applyCfgRenderChannels(group, 0); assert.equal(overlay.visible, false);
   applyCfgRenderChannels(group, 4); assert.equal(overlay.visible, true);
   texture.dispose(); lens.dispose(); switched.dispose();
+});
+
+test('a lamp knocked off the car goes dark', () => {
+  type Part = { parent?: Part };
+  const body: Part = {}, bumper: Part = { parent: body }, headlight: Part = { parent: bumper }, door: Part = { parent: body };
+  const loose: Part = {}, hood: Part = {}, hoodLamp: Part = { parent: hood };
+  const parts = [body, bumper, headlight, door, loose, hood, hoodLamp];
+  assert.equal(poweredAssembly(parts), body);
+  assert.equal(partLightMask(headlight, body, 5), 5);
+  assert.equal(partLightMask(body, body, 5), 5);
+  assert.equal(partLightMask(loose, body, 5), 0, 'a detached headlight');
+  assert.equal(partLightMask(hoodLamp, body, 5), 0, 'a lamp on a part that fell off');
+  headlight.parent = undefined;
+  assert.equal(partLightMask(headlight, poweredAssembly(parts), 4), 0);
+  assert.equal(poweredAssembly([]), undefined);
 });

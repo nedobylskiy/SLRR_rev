@@ -50,7 +50,7 @@ import { partPaint, partPaintTextures, solidPartPaint, type PartPaint } from './
 import { applyRenderColor } from './render-color';
 import { StaticMapDuplicates } from './static-map-duplicates';
 import { normalizePath, resourceTextureSource } from '../assets';
-import { cfgRenderVisible, applyCfgRenderChannels, drivingLightMask, isNightTime, configureCfgLampEmission, cfgLampRenderFlags } from './vehicle-lights';
+import { cfgRenderVisible, applyCfgRenderChannels, drivingLightMask, isNightTime, configureCfgLampEmission, cfgLampRenderFlags, poweredAssembly, partLightMask } from './vehicle-lights';
 import { createVehicleFlare } from './vehicle-flare';
 import { trafficLampDefinitions, createTrafficLamps, type TrafficLamp } from './traffic-lamps';
 import { createVehicleBeam, createHeadlightCameraFlare } from './vehicle-beam';
@@ -1976,6 +1976,7 @@ export class Viewer {
     this.profiler.measure('Vehicle mesh sync CPU',()=>this.syncWorldVisualsCore(world));
   }
   private syncWorldVisualsCore(world:EngineWorld):void {
+    const powered = poweredAssembly(world.parts.values());
     for (const [part, group] of this.proxies) if (part.world === world) {
       applySavedPanel(group,part);
       if (world.parts.get(part.id) !== part) {
@@ -1987,7 +1988,7 @@ export class Viewer {
       if(!group.userData.panelViewOwnsTransform)group.matrix.copy(modelMatrix(this.visualPartMatrix(part), partRenderPose(part)));
       group.matrixWorldNeedsUpdate = true;
       group.visible = !group.userData.partLoading && this.partVisible(part);
-      applyCfgRenderChannels(group, world.lightMask);
+      applyCfgRenderChannels(group, partLightMask(part, powered, world.lightMask));
       syncLinkedRenders(part, group, this.suspensionDebug);
       this.suspensionSkins.get(part)?.update();
     }
@@ -2419,8 +2420,10 @@ export class Viewer {
     for (const binding of this.javaDrivers.values()) if (binding.driver) place(binding.driver.root, binding.chassis.world);
   }
   private syncWorld(exclude?: EnginePart | Set<EnginePart>) {
+    const powered = new Map<EngineWorld, ReturnType<typeof poweredAssembly>>();
     for (const [part, group] of this.proxies) {
-      applyCfgRenderChannels(group, part.world.lightMask);
+      if (!powered.has(part.world)) powered.set(part.world, poweredAssembly(part.world.parts.values()));
+      applyCfgRenderChannels(group, partLightMask(part, powered.get(part.world), part.world.lightMask));
       syncLinkedRenders(part, group, this.suspensionDebug);
       if (part === exclude || exclude instanceof Set && exclude.has(part)) continue;
       if(group.userData.panelViewOwnsTransform)continue;
