@@ -41,6 +41,7 @@ import { SoundJavaBridge } from './audio/sound-java';
 import { gameSoundVolume, setGameSoundVolume } from './audio/audio-settings';
 import { DEFAULT_TIRE_MODEL, type TireModelSettings } from './engine/tire-model';
 import { bootGame, type BootEvent } from './runtime/game-boot';
+import { downloadableMods, withDownloadedMods } from './runtime/online-mods';
 import { initializeSoftBodyWasm, softBodyRuntime, type SoftBodyBackend } from './engine/soft-body-wasm';
 
 const softBodyReady = initializeSoftBodyWasm();
@@ -1945,8 +1946,14 @@ el<HTMLInputElement>('folder').onchange = event => {
   const files = [...((event.target as HTMLInputElement).files ?? [])]; if (!files.length) return;
   const map = new Map(files.map(f => [f.webkitRelativePath.split('/').slice(1).join('/'), f]));
   localInstallation = false;
-  attach(new Assets([...map].map(([path, f]) => ({ path, size: f.size })), async p => new Uint8Array(await map.get(p)!.arrayBuffer())), 'Selected folder', false);
-  void runGameBoot();
+  void (async () => {
+    // Engine mods are not part of the game folder: the online page downloads the ones published with it.
+    const base = new URL('mods/', document.baseURI);
+    const catalog = withDownloadedMods([...map].map(([path, f]) => ({ path, size: f.size })),
+      async p => new Uint8Array(await map.get(p)!.arrayBuffer()), await downloadableMods(base), base);
+    attach(new Assets(catalog.files, catalog.read), 'Selected folder', false);
+    await runGameBoot();
+  })();
 };
 void connect();
 el('memory-lab').onclick = async () => {

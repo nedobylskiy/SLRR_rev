@@ -24,6 +24,7 @@ Checks that use original game files require a local installation; committed fixt
 ## Reproduce
 
 ```powershell
+git submodule update --init   # packages/slrr-jvm (SLRR-JVM); or clone with --recursive
 npm ci
 npm test
 npm run build

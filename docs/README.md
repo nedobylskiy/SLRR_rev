@@ -34,7 +34,7 @@ Date of primary research: October 23, 2026. Object is a specific local Steam ins
 |[Java virtual filesystem](virtual-filesystem.md)|Replaceable KeyValue backend, IndexedDB overlay, and SDAT File calls|
 |[Multiplayer](multiplayer.md)|Server authority, snapshots, lifecycle|
 |[Script mods](script-mods.md)|JS/TS mods that hook Java methods; multiplayer veto examples|
-|[Render mods](render-mods.md)|Mods that replace textures and materials, custom shaders, refraction water|
+|[Render mods](render-mods.md)|Mods that replace textures and materials, custom shaders, refraction water, normal maps, sprite grass|
 |[DLLs and binaries](legacy-extensions.md)|runDLL/runMethod, intermediate EXE, bridge errors|
 |[Roadmap](roadmap.md)|Stages with acceptance criteria|
 |[Sources](sources.md)|Direct links, versions, reliability|

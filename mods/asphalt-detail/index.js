@@ -1,5 +1,5 @@
 // Asphalt detail: a normal (relief) map and a roughness map for the stock asphalt.
-// Copy this folder to the engine's mods/asphalt-detail/ (docs/script-mods.md, "Where mods come from"). It works as is: without images it
+// Lives in mods/ of the engine (docs/script-mods.md, "Where mods come from"). It works as is: without images it
 // generates a seamless asphalt relief (stone chips in a binder). To use your own maps instead, put
 // them next to this file:
 //   asphalt.png            colour (optional: without it the stock texture stays)

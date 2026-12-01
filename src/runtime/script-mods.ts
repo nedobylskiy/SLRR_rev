@@ -36,7 +36,8 @@ export const SCRIPT_MOD_FOLDER = 'mods/';
 /**
  * Runs script mods before the game's Java starts, so their hooks see the first call:
  * first functions a page placed in `globalThis.slrrMods`, then `mods/<name>.js` and `mods/<name>/index.js`
- * of the game folder in name order. A failing mod is reported and skipped.
+ * in name order. `mods/` is the engine's own folder, which the host (dev server or standalone client)
+ * shows in the asset catalog in place of the game folder's. A failing mod is reported and skipped.
  */
 export async function loadScriptMods(jvm: SlrrJvm, assets: Assets, report: (level: 'info' | 'error', message: string) => void,
   importModule: (code: string, path: string) => Promise<{ default?: unknown }> = importFromText): Promise<string[]> {

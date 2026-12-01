@@ -165,6 +165,21 @@ fn android_game_dirs(app: &AppHandle) -> Vec<PathBuf> {
     dirs
 }
 
+/// The engine's mods folder: SLRR_MODS_DIR, else `mods` next to the executable. A development build
+/// falls back to `mods` of the checkout, which the dev server uses too. Android has no folder of its
+/// own (None): mods go into `mods` of the game folder that is copied onto the phone.
+fn mods_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("SLRR_MODS_DIR") {
+        return Some(PathBuf::from(dir));
+    }
+    if cfg!(target_os = "android") {
+        return None;
+    }
+    let beside = std::env::current_exe().ok()?.parent()?.join("mods");
+    let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../mods");
+    Some(if !beside.is_dir() && cfg!(debug_assertions) && checkout.is_dir() { checkout } else { beside })
+}
+
 /// Desktop: the logo splash, then the game window that loaded hidden behind it.
 #[cfg(desktop)]
 fn open_windows(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -248,7 +263,7 @@ pub fn run() {
         })
         .setup(|app| {
             let root = locate_game_root(app.handle());
-            app.manage(GameProvider::new(root, android_game_dirs(app.handle())));
+            app.manage(GameProvider::new(root, android_game_dirs(app.handle()), mods_dir()));
             open_windows(app)?;
             Ok(())
         })

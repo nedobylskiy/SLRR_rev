@@ -1,6 +1,6 @@
 // Refraction water: animated water with a real mirror reflection and refraction of what lies under
 // it, for the stock water textures (Viz = water).
-// Copy this folder to the engine's mods/refraction-water/ (docs/script-mods.md) and reload the game.
+// Lives in mods/ of the engine (docs/script-mods.md); edit and reload the game.
 // Optional: put your own water.png next to this file to replace the stock texture as well.
 
 const WATER = /(^|\/)(sz1viz|sz1viza|viz_loop)\.dds$/;
