@@ -5,6 +5,9 @@ import { FixedClock } from '../runtime/fixed-clock';
 import { softBodyRuntime, type SoftBodyBackend, type SoftBodyKernel } from './soft-body-wasm';
 
 export const PANEL_GROUND_CLEARANCE=.015;
+/** Largest distance (m) a cage node may stand off the part's real surface and still be let into the
+ * ground by that much (see DeformablePanel.contactGap). */
+const MAX_CONTACT_GAP = 1;
 
 interface Beam { a: number; b: number; initial: number; rest: number; lambda: number; stiffness: number }
 export interface PanelDamageState {
@@ -14,7 +17,9 @@ export interface PanelDamageState {
 }
 export interface PanelBinding { nodes: number[]; weights: number[] }
 export interface PanelMount { nodes: number[]; broken: boolean; force: number; overload: number }
-export interface PanelOptions { solver?:'ror'|'xpbd';frequency?:number;mass: number; mount: [number, number, number]; stiffness?: number; yieldStrain?: number; mountStrength?: number; volume?: boolean; thickness?: number; plasticRate?: number; resolution?: [number, number]; gravity?: number; anchorLayout?: 'panel' | 'central-four' | 'hood-five'; backend?: SoftBodyBackend }
+export interface PanelOptions { solver?:'ror'|'xpbd';frequency?:number;mass: number; mount: [number, number, number]; stiffness?: number; yieldStrain?: number; mountStrength?: number; volume?: boolean; thickness?: number; plasticRate?: number; resolution?: [number, number]; gravity?: number; anchorLayout?: 'panel' | 'central-four' | 'hood-five'; backend?: SoftBodyBackend;
+  /** The part's physical surface (triangle soup, part frame): where the car really meets the road. Cage nodes may go into the ground as far as they stand off it. Without it they all meet the road. */
+  contactTriangles?: ArrayLike<number> }
 export type Triple = [number, number, number];
 export interface PanelCollider { min: Triple; max: Triple; restitution?: number; friction?: number }
 export interface PanelContact { normal: Triple; point: Triple; velocity?: Triple; restitution?: number; friction?: number; collider?: boolean; impulse?: (impulse: Triple, point: Triple) => void }
@@ -36,6 +41,14 @@ export class DeformablePanel {
   private previous: Float64Array; private anchorLambda: Float64Array;
   private incoming: Float64Array;
   private ground: Float64Array;
+  /** Per node: the support height found under it last tick, before the clearance and gap. */
+  private support: Float64Array;
+  /** Per node and local direction (+x, -x, +y, -y, +z, -z): how far the node stands off the part's
+   * real surface that way. The cage is a box over the part's footprint, so many of its nodes hang in
+   * the air beside the real metal (a roof is narrower than the sills, a hood lower than the roof). */
+  private readonly contactGaps: Float64Array;
+  /** World down in the anchor frame, for choosing the gap of an attached panel. */
+  private readonly localDown: Triple = [0, -1, 0];
   /** World-space support height. Standalone panel labs use a plane at zero. */
   groundHeight = (_x: number, _z: number, _fromY: number): number => 0;
   private stepContacts = new Map<number, PanelContact>();
@@ -73,7 +86,7 @@ export class DeformablePanel {
     this.positions = new Float64Array(count * 3); this.rest = new Float64Array(count * 3); this.velocities = new Float64Array(count * 3);
     this.previous = new Float64Array(count * 3); this.anchorLambda = new Float64Array(count * 3); this.anchorVelocities = new Float64Array(count * 3); this.inverseMass = count / options.mass;
     this.incoming = new Float64Array(count * 3);
-    this.ground = new Float64Array(count);
+    this.ground = new Float64Array(count); this.support = new Float64Array(count).fill(-Infinity);
     for (let z = 0; z < this.nz; z++) for (let x = 0; x < this.nx; x++) {
       const px = this.minX + x / (this.nx - 1) * (this.maxX - this.minX), pz = this.minZ + z / (this.nz - 1) * (this.maxZ - this.minZ);
       let sum = 0, weight = 0;
@@ -126,6 +139,11 @@ export class DeformablePanel {
       }
     }
     this.template = this.rest.slice();
+    const gapRadius = 0.5 * Math.min((this.maxX - this.minX) / (this.nx - 1), (this.maxZ - this.minZ) / (this.nz - 1));
+    // Without a physical surface every node meets the road itself (sparse samples cannot tell a
+    // node over a large flat face from one in empty space).
+    this.contactGaps = options.contactTriangles && options.contactTriangles.length >= 9
+      ? contactGaps(this.template, surfacePoints(options.contactTriangles, Math.max(0.02, gapRadius * 0.5)), gapRadius) : new Float64Array(count * 6);
     this.kernel = softBodyRuntime.create(count, this.beams.length, this.mounts.length, options.mass, options.backend ?? 'auto');
     if (this.kernel) {
       this.kernel.positions.set(this.positions); this.positions = this.kernel.positions;
@@ -147,6 +165,8 @@ export class DeformablePanel {
     if (e.length !== 16 || !Array.from(e).every(Number.isFinite)) throw new Error('Invalid anchor frame');
     const length=Math.hypot(e[4],e[5],e[6]);
     if(length>1e-12)this.supportNormal=[e[4]/length,e[5]/length,e[6]/length];
+    // World down (0,-1,0) in the frame: minus each axis column's y over its length.
+    for(let axis=0;axis<3;axis++){const c=Math.hypot(e[axis*4],e[axis*4+1],e[axis*4+2]);this.localDown[axis]=c>1e-12?-e[axis*4+1]/c:0;}
     for (let i = 0; i < this.rest.length; i += 3) {
       const x = this.template[i], y = this.template[i + 1], z = this.template[i + 2];
       for (let axis = 0; axis < 3; axis++) {
@@ -154,6 +174,19 @@ export class DeformablePanel {
         this.anchorVelocities[i + axis] = (next - this.rest[i + axis]) / this.clock.dt; this.rest[i + axis] = next;
       }
     }
+  }
+  /** Move the whole cage (nodes, their history and anchor targets) by a rigid transform without
+   * giving it velocity: the carrier was moved by a position correction, not accelerated. */
+  shiftRigid(e: ArrayLike<number>) {
+    if (e.length !== 16 || !Array.from(e).every(Number.isFinite)) throw new Error('Invalid rigid shift');
+    const move = (values: Float64Array, translate: boolean) => {
+      for (let i = 0; i < values.length; i += 3) {
+        const x = values[i], y = values[i + 1], z = values[i + 2];
+        for (let axis = 0; axis < 3; axis++) values[i + axis] = e[axis] * x + e[axis + 4] * y + e[axis + 8] * z + (translate ? e[axis + 12] : 0);
+      }
+    };
+    move(this.positions, true); move(this.previous, true); move(this.rest, true); move(this.velocities, false);
+    this.shapeVersion++;
   }
   /** Rubber stops resist compression only and cease supporting a released hood. */
   private supportContact(node:number):PanelContact|undefined{
@@ -166,6 +199,22 @@ export class DeformablePanel {
     if(lateral>0.08**2+1e-10)return;
     for(let axis=0;axis<3;axis++)p[i+axis]-=Math.min(0,depth)*n[axis];
     return {normal:[...n],point:[p[i],p[i+1],p[i+2]],velocity:[this.anchorVelocities[i],this.anchorVelocities[i+1],this.anchorVelocities[i+2]],restitution:0,friction:0.4};
+  }
+  /** How far node `n` stands off the part's real surface towards the ground: it may go that far
+   * below the road before its metal does. Without it the empty corners of the cage (beside a narrow
+   * roof, above a low hood) met the road first on a roll and the whole cage crumpled by that gap. */
+  contactGap(n: number): number {
+    if (!this.attached) return 0;
+    const d = this.localDown, g = this.contactGaps, j = n * 6;
+    return d[0] * d[0] * g[j + (d[0] >= 0 ? 0 : 1)] + d[1] * d[1] * g[j + (d[1] >= 0 ? 2 : 3)] + d[2] * d[2] * g[j + (d[2] >= 0 ? 4 : 5)];
+  }
+  /** Ground under node `i` (coordinate offset) for this tick, from where it stands now (`fromY`). */
+  private sampleGround(i: number, fromY: number) {
+    const n = i / 3, gap = this.contactGap(n), p = this.positions;
+    // From where the node's metal is, or from the ground it last stood on if it has since been
+    // pushed below that: a sunken node keeps its road.
+    const height = this.groundHeight(p[i], p[i + 2], Math.max(fromY + gap, this.support[n]));
+    this.support[n] = height; this.ground[n] = height + PANEL_GROUND_CLEARANCE - gap;
   }
   get plasticBeams() { return this.beams.filter(b => Math.abs(b.rest - b.initial) > b.initial * 0.001).length; }
   /** Permanent beam-length change, normalized to the solver's maximum plastic range. */
@@ -218,6 +267,7 @@ export class DeformablePanel {
     this.positions.set(this.rest); this.previous.set(this.rest); this.velocities.fill(0); this.anchorVelocities.fill(0); this.clock = new FixedClock(this.clock.frequency,32);
     for (const b of this.beams) { b.rest = b.initial; b.lambda = 0; }
     for (const m of this.mounts) { m.broken = false; m.force = m.overload = 0; }
+    this.support.fill(-Infinity);
     this.contacts = 0;
     this.collisionImpact = undefined;
   }
@@ -333,8 +383,7 @@ export class DeformablePanel {
     // iteration. Use the previous height to select the reachable road/deck, or the ground the node
     // last stood on when it has been pushed below that: a sunken node keeps its road.
     const groundStart=profile?performance.now():0;
-    for (let i = 0; i < p.length; i += 3)
-      this.ground[i / 3] = this.groundHeight(p[i], p[i + 2], Math.max(this.previous[i + 1], this.ground[i / 3] - PANEL_GROUND_CLEARANCE)) + PANEL_GROUND_CLEARANCE;
+    for (let i = 0; i < p.length; i += 3) this.sampleGround(i, this.previous[i + 1]);
     if(profile)profile.groundMs+=performance.now()-groundStart;
     const incoming = this.incoming, contacts = this.stepContacts; contacts.clear();
     if (!kernel) for (let i = 0; i < p.length; i++) incoming[i] = (p[i] - this.previous[i]) / dt;
@@ -421,7 +470,7 @@ export class DeformablePanel {
     const planes=kernel?.rorPlanes??work.planes;planes.fill(0);this.stepContacts.clear();this.collisionImpact=undefined;
     this.previous.set(p);this.incoming.set(this.velocities);
     let stamp=profile?performance.now():0;
-    for(let i=0;i<p.length;i+=3){this.ground[i/3]=this.groundHeight(p[i],p[i+2],Math.max(p[i+1],this.ground[i/3]-PANEL_GROUND_CLEARANCE))+PANEL_GROUND_CLEARANCE;for(let a=0;a<3;a++)work.predicted[i+a]=p[i+a]+this.velocities[i+a]*dt;}
+    for(let i=0;i<p.length;i+=3){this.sampleGround(i,p[i+1]);for(let a=0;a<3;a++)work.predicted[i+a]=p[i+a]+this.velocities[i+a]*dt;}
     if(profile){profile.groundMs+=performance.now()-stamp;stamp=performance.now();}
     // Build a sparse contact manifold once, outside the 2000-Hz beam loop.
     // The native loop applies its planes at every microstep; an exact sweep
@@ -468,4 +517,41 @@ export class DeformablePanel {
       return result(axis, face);
     }
   }
+}
+
+/**
+ * Per cage node and local axis direction (+x, -x, +y, -y, +z, -z): how far the node stands off the
+ * part's sampled surface that way, i.e. its height above the outermost sample within `radius` of the
+ * line through it along that axis. Nothing along the line: the node is empty space (MAX_CONTACT_GAP).
+ */
+export function contactGaps(nodes: ArrayLike<number>, samples: ArrayLike<number>, radius: number): Float64Array {
+  const count = nodes.length / 3, gaps = new Float64Array(count * 6), r2 = Math.max(radius, 0.03) ** 2;
+  // Twenty thousand points outline a part well enough; keep construction cheap for dense meshes.
+  const stride = Math.max(1, Math.floor(samples.length / 3 / 20000)) * 3;
+  for (let n = 0; n < count; n++) for (let axis = 0; axis < 3; axis++) {
+    const u = (axis + 1) % 3, v = (axis + 2) % 3, node = [nodes[n * 3], nodes[n * 3 + 1], nodes[n * 3 + 2]];
+    let high = -Infinity, low = Infinity;
+    for (let i = 0; i < samples.length; i += stride) {
+      if ((samples[i + u] - node[u]) ** 2 + (samples[i + v] - node[v]) ** 2 > r2) continue;
+      high = Math.max(high, samples[i + axis]); low = Math.min(low, samples[i + axis]);
+    }
+    gaps[n * 6 + axis * 2] = high === -Infinity ? MAX_CONTACT_GAP : Math.min(MAX_CONTACT_GAP, Math.max(0, node[axis] - high));
+    gaps[n * 6 + axis * 2 + 1] = low === Infinity ? MAX_CONTACT_GAP : Math.min(MAX_CONTACT_GAP, Math.max(0, low - node[axis]));
+  }
+  return gaps;
+}
+
+/** Points covering a triangle soup at about `spacing`, so a large flat face is found by a narrow probe. */
+export function surfacePoints(triangles: ArrayLike<number>, spacing: number): Float64Array {
+  const out: number[] = [];
+  for (let t = 0; t + 8 < triangles.length && out.length < 3 * 60000; t += 9) {
+    const ax = triangles[t], ay = triangles[t + 1], az = triangles[t + 2], bx = triangles[t + 3], by = triangles[t + 4], bz = triangles[t + 5], cx = triangles[t + 6], cy = triangles[t + 7], cz = triangles[t + 8];
+    const longest = Math.max(Math.hypot(bx - ax, by - ay, bz - az), Math.hypot(cx - bx, cy - by, cz - bz), Math.hypot(ax - cx, ay - cy, az - cz));
+    const steps = Math.min(64, Math.max(1, Math.ceil(longest / spacing)));
+    for (let i = 0; i <= steps; i++) for (let j = 0; j <= steps - i; j++) {
+      const u = i / steps, v = j / steps, w = 1 - u - v;
+      out.push(ax * w + bx * u + cx * v, ay * w + by * u + cy * v, az * w + bz * u + cz * v);
+    }
+  }
+  return Float64Array.from(out);
 }

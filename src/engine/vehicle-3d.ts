@@ -34,7 +34,14 @@ import { evaluateHull, hullRecipe, type HullRecipe } from './hull-points';
 
 interface ReleaseGuard { axis: 0 | 1 | 2; sign: number; minimum: Float64Array; frame: Matrix4; inverse: Matrix4; normal: Vector3 }
 export interface SoftBodyPart { part: EnginePart; panel: DeformablePanel; activity: PanelActivity; center: Vector3; inverseBasis: Matrix4; root: boolean; guard?: ReleaseGuard; mountVersion?: number }
-export interface RigidPart { part: EnginePart; body: RigidBody3D; previous: Matrix4; peakForce: number }
+/** `points`: the part's own shape (local), for its ground contacts while installed: the corners of
+ * its bounds stand far off a slanted windshield or a curved light and met the road on a roll. */
+export interface RigidPart { part: EnginePart; body: RigidBody3D; previous: Matrix4; peakForce: number; points?: Vector3[] }
+/** Most shape points an installed rigid part tests against the ground. */
+const RIGID_CONTACT_POINTS = 96;
+/** An installed rigid part flush with the body (glass at the roof line, a light in the bumper) is
+ * carried by the body on the road: only this much deeper (m) is the part itself crushed. */
+const RIGID_GROUND_SLACK = 0.03;
 export interface PanelWork {
   part_id:number; cfg:string; nodes:number; beams:number; active_steps:number; rigid_steps:number;
   solve_ms:number; constraints_ms:number; contacts_ms:number; ground_ms:number; surfaces_ms:number; sleep_ms:number; loose_ms:number;
@@ -345,10 +352,10 @@ export class Vehicle3D extends CarCrashDemo {
     const rigid = isWheel || isEngine && part === engineBlock || !!part.definition.mechanics && !isEngine || /headlight|taillight|window|windshield/i.test(file);
     if (metal && (part !== this.hood || isRoot)) {
       const own = part.definition.config.slots.find(s => s.id === part.ownSlot);
-      const panel = new DeformablePanel(samples, { solver:this.panelSolver,mass: mass(part), mount: own ? [...own.position] : [0, 0, 0], volume: true, resolution: isRoot ? [5, 7] : this.panelSolver==='ror'?[3,3]:[4,5],frequency:this.physicsFrequency, stiffness: this.panelSolver==='ror'?(isRoot?1080000:240000*Math.min(1,mass(part)/15)):(isRoot?900000:750000), yieldStrain: isRoot ? (this.panelSolver==='ror'?.016:.003) : (this.panelSolver==='ror'?.04:.018), mountStrength: isRoot ? 1e15 : Math.max(12000, mass(part) * 2000) * PANEL_MOUNT_STRENGTH_SCALE * (this.panelSolver==='ror'?1.6:1), gravity: isRoot ? 0 : 9.81, anchorLayout: isRoot ? 'central-four' : 'panel' });
+      const panel = new DeformablePanel(samples, { solver:this.panelSolver,mass: mass(part), mount: own ? [...own.position] : [0, 0, 0], volume: true, resolution: isRoot ? [5, 7] : this.panelSolver==='ror'?[3,3]:[4,5],frequency:this.physicsFrequency, stiffness: this.panelSolver==='ror'?(isRoot?1080000:240000*Math.min(1,mass(part)/15)):(isRoot?900000:750000), yieldStrain: isRoot ? (this.panelSolver==='ror'?.016:.003) : (this.panelSolver==='ror'?.04:.018), mountStrength: isRoot ? 1e15 : Math.max(12000, mass(part) * 2000) * PANEL_MOUNT_STRENGTH_SCALE * (this.panelSolver==='ror'?1.6:1), gravity: isRoot ? 0 : 9.81, anchorLayout: isRoot ? 'central-four' : 'panel', contactTriangles: triangles });
       this.addSoft(part, panel, isRoot); panel.setAnchorFrame(part.matrix().elements); panel.reset();
     } else if (rigid && samples.length && !this.rigid.has(part)) {
-      const body = new RigidBody3D(mass(part), isEngine && !this.engineHull.isEmpty() ? this.engineHull.clone() : boundsOf(samples)); body.setFrame(part.matrix()); this.rigid.set(part, { part, body, previous: part.matrix(), peakForce: 0 });
+      const body = new RigidBody3D(mass(part), isEngine && !this.engineHull.isEmpty() ? this.engineHull.clone() : boundsOf(samples)); body.setFrame(part.matrix()); this.rigid.set(part, { part, body, previous: part.matrix(), peakForce: 0, points: shapePoints(samples) });
     }
     const soft = this.soft.get(part);
     if (!part.definition.mechanics && !isWheel) {
@@ -797,6 +804,9 @@ export class Vehicle3D extends CarCrashDemo {
         }
       }
       const press = new Vector3(), pressNormal = new Vector3();
+      // Position-only corrections against the ground (body and tyres), composed in world space.
+      const groundShift = new Matrix4();
+      const shiftedByGround = (correct: () => void) => { const before = this.body.matrix(); correct(); groundShift.premultiply(this.body.matrix().multiply(before.invert())); };
       for (let iteration = 0; iteration < 4; iteration++) {
         const matrix = this.body.matrix();
         // Every contact point gets its velocity impulse; the position is corrected once per pass,
@@ -805,7 +815,10 @@ export class Vehicle3D extends CarCrashDemo {
         let weight = 0, deepest = 0; press.set(0, 0, 0); pressNormal.set(0, 0, 0);
         for (const g of ground) {
           const p = world[g.index].copy(local[g.index]).applyMatrix4(matrix);
-          const height = g.height - (g.normal.x * (p.x - g.x) + g.normal.z * (p.z - g.z)) / g.normal.y, depth = (height - p.y) * g.normal.y;
+          // The body stands on the same skin as its panel nodes (PANEL_GROUND_CLEARANCE). A hull a
+          // centimetre lower left every panel lying on the road pressed against its stiff mounts
+          // until they tore, with the car just resting on its roof.
+          const height = g.height + PANEL_GROUND_CLEARANCE - (g.normal.x * (p.x - g.x) + g.normal.z * (p.z - g.z)) / g.normal.y, depth = (height - p.y) * g.normal.y;
           if (depth <= 0) continue;
           const normal = g.normal, pointVelocity = this.body.pointVelocity(p);
           const speed = Math.max(0, -pointVelocity.dot(normal));
@@ -818,7 +831,7 @@ export class Vehicle3D extends CarCrashDemo {
             this.soft.get(this.root)?.panel.impulseAt(j.clone().multiplyScalar(0.02).toArray() as Triple, p.toArray() as Triple);
           weight += depth; deepest = Math.max(deepest, depth); press.addScaledVector(p, depth); pressNormal.addScaledVector(normal, depth);
         }
-        if (deepest > .001) this.body.pushOut(press.multiplyScalar(1 / weight), pressNormal.normalize(), (deepest - .001) * .6);
+        if (deepest > .001) shiftedByGround(() => this.body.pushOut(press.multiplyScalar(1 / weight), pressNormal.normalize(), (deepest - .001) * .6));
         weight = 0; deepest = 0; press.set(0, 0, 0); pressNormal.set(0, 0, 0);
         for (const index of walls) {
           const p = world[index].copy(local[index]).applyMatrix4(matrix);
@@ -858,8 +871,15 @@ export class Vehicle3D extends CarCrashDemo {
         }
       }
       this.timings.contacts += performance.now() - sectionStart; sectionStart = performance.now();
-      this.suspension.resolveGroundContacts();
+      shiftedByGround(() => this.suspension.resolveGroundContacts());
       this.syncBody(); this.bodySurface?.setFrames(previous, this.root.matrix());
+      // The ground pushed the body out by position alone (no velocity): carry deforming panels by the
+      // same rigid shift. As anchor motion it reached their nodes as a jolt of hundreds of g, and a
+      // centimetre of ground correction bent doors and sills on a slow roll. (Corrections against
+      // walls and cars stay anchor motion: there the panels at the front are meant to take it.)
+      const correction = groundShift;
+      const shifted = Math.abs(correction.elements[12]) + Math.abs(correction.elements[13]) + Math.abs(correction.elements[14]) > 1e-7
+        || Math.abs(correction.elements[0] - 1) + Math.abs(correction.elements[5] - 1) + Math.abs(correction.elements[10] - 1) > 1e-9;
       const omega = this.body.omega;
       // Gravity and normal suspension load alone do not require a node solve. Hard accelerations,
       // angular shocks and centrifugal loads can deform panels or overload their attachments.
@@ -878,6 +898,7 @@ export class Vehicle3D extends CarCrashDemo {
         const attached = !!s.part.parent || s.root, frame = s.part.matrix();
         if (!attached) this.updateGuard(s);
         if (!s.root && s.part.condition === 0) s.panel.mounts.forEach(m => { m.broken = true; });
+        if (attached && shifted && s.activity.deforming) s.panel.shiftRigid(correction.elements);
         if (attached) s.panel.setAnchorFrame(frame.elements);
         if (attached && !s.activity.deforming) {
           if(s.activity.forced)this.wakePanel(s,'local_impulse',work);
@@ -956,8 +977,8 @@ export class Vehicle3D extends CarCrashDemo {
           if (wasAttached) r.part.condition = Math.min(r.part.condition, Math.max(0, 1 - r.peakForce / 1800));
           if (r.part.parent && r.part.condition === 0) { this.root.world.detach(r.part); detached = true; }
         }
-        if (r.part.parent) for (const point of r.body.corners()) {
-          const h = this.terrain.height(point.x, point.z, point.y);
+        if (r.part.parent) for (const point of r.points ? r.points.map(p => p.clone().applyMatrix4(r.part.matrix())) : r.body.corners()) {
+          const h = this.terrain.height(point.x, point.z, point.y) - RIGID_GROUND_SLACK;
           if (point.y < h) { const j = r.body.contact(point, this.terrain.normal(point.x, point.z, point.y), h - point.y); r.peakForce = Math.max(r.peakForce, load(j, point)); r.part.condition = Math.min(r.part.condition, Math.max(0, 1 - r.peakForce / 1800)); if (r.part.condition === 0) { this.root.world.detach(r.part); detached = true; break; } }
         }
         if (!r.part.parent) {
@@ -986,4 +1007,13 @@ export class Vehicle3D extends CarCrashDemo {
     this.telemetry.stop('vehicle_dispose');
     if(!this.root.world.disposed)this.reset();
   }
+}
+
+/** Up to RIGID_CONTACT_POINTS of a part's sample points, spread over the mesh. */
+function shapePoints(samples: ArrayLike<number>): Vector3[] | undefined {
+  const count = samples.length / 3;
+  if (count < 8) return undefined;
+  const step = Math.max(1, Math.ceil(count / RIGID_CONTACT_POINTS)), points: Vector3[] = [];
+  for (let i = 0; i < count; i += step) points.push(new Vector3(samples[i * 3], samples[i * 3 + 1], samples[i * 3 + 2]));
+  return points;
 }
