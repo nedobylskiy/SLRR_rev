@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { DDSLoader } from 'three/addons/loaders/DDSLoader.js';
+import { TGALoader } from 'three/addons/loaders/TGALoader.js';
+import { ptxTexture } from './ptx-texture';
 
 /**
  * Render mods: script mods that replace textures and materials of the game's models, and draw
@@ -89,12 +92,13 @@ vec3 slrrSceneLinear(vec2 screenUv) {
   fileExists?: (path: string) => boolean;
   /** True when the game folder (mods included) has the file: for optional files a mod ships. */
   hasFile(path: string): boolean { return this.fileExists?.(path) ?? false; }
-  /** Decodes texture bytes by file extension; set by the viewer. */
-  decode?: (bytes: Uint8Array, path: string) => Promise<THREE.Texture>;
+  /** Decodes texture bytes by file extension, as the viewer does for game textures. */
+  decode: (bytes: Uint8Array, path: string) => Promise<THREE.Texture> = decodeTexture;
   private textureRules: TextureRule[] = [];
   private materialRules: MaterialRule[] = [];
   private frameListeners: ((frame: FrameInfo) => void)[] = [];
   private cache = new Map<TextureSource, Promise<THREE.Texture>>();
+  private extraTextures = new Map<TextureSource, Promise<THREE.Texture>>();
   private readonly sceneColorMaterials = new Set<THREE.Material>();
   /** Bumped when rules change, so callers can tell that models built earlier are stale. */
   revision = 0;
@@ -122,6 +126,24 @@ vec3 slrrSceneLinear(vec2 screenUv) {
   onFrame(listener: (frame: FrameInfo) => void): () => void {
     this.frameListeners.push(listener);
     return () => { this.frameListeners = this.frameListeners.filter(l => l !== listener); };
+  }
+
+  /**
+   * Loads an extra texture for a material (normal, roughness, detail map) from the same sources as
+   * `replaceTexture`. It comes back linear (`NoColorSpace`) with repeat wrapping, as normal and
+   * roughness maps need; set `colorSpace = three.SRGBColorSpace` for colour images. Loaded once per
+   * source; clone it to give meshes different tiling (clones share the GPU image).
+   */
+  loadTexture(source: TextureSource): Promise<THREE.Texture> {
+    let texture = this.extraTextures.get(source);
+    if (!texture) {
+      texture = this.load(source).then(loaded => {
+        loaded.wrapS = loaded.wrapT = THREE.RepeatWrapping; loaded.needsUpdate = true;
+        return loaded;
+      });
+      this.extraTextures.set(source, texture); texture.catch(() => this.extraTextures.delete(source));
+    }
+    return texture;
   }
 
   /** @internal The replacement for a texture path, or undefined. */
@@ -187,11 +209,21 @@ vec3 slrrSceneLinear(vec2 screenUv) {
       if (dataType) path = `texture.${dataType[1]}`;
     } else if (source instanceof Blob) bytes = new Uint8Array(await source.arrayBuffer());
     else bytes = source instanceof Uint8Array ? source : new Uint8Array(source);
-    if (!this.decode) throw new Error('Render mod texture: no decoder (the viewer is not running)');
     const texture = await this.decode(bytes, path.split('?')[0]);
     texture.userData.slrrModTexture = true;
     return texture;
   }
+}
+
+async function decodeTexture(bytes: Uint8Array, path: string): Promise<THREE.Texture> {
+  if (/\.ptx$/i.test(path)) { const texture = await ptxTexture(bytes); texture.name = path; return texture; }
+  const url = URL.createObjectURL(new Blob([bytes.slice().buffer]));
+  try {
+    const texture = /\.dds$/i.test(path) ? await new DDSLoader().loadAsync(url)
+      : /\.tga$/i.test(path) ? await new TGALoader().loadAsync(url) : await new THREE.TextureLoader().loadAsync(url);
+    // Game textures are authored for DirectX UVs.
+    texture.flipY = false; texture.name = path; return texture;
+  } finally { URL.revokeObjectURL(url); }
 }
 
 /** One registry per page: mods load before or after the viewer exists. */

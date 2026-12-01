@@ -73,3 +73,15 @@ test('frame listeners update shared uniforms; a failing listener does not stop t
   assert.deepEqual(mods.uniforms.slrrResolution.value.toArray(), [640, 360]);
   assert.match(mods.shaderChunk, /vec3 slrrSceneLinear\(vec2 screenUv\)/);
 });
+
+test('extra textures load once per source, linear and repeating', async () => {
+  const mods = new RenderMods();
+  mods.decode = async (_bytes, path) => { const t = new THREE.Texture(); t.name = path; return t; };
+  mods.readFile = async () => new Uint8Array(4);
+  const normal = await mods.loadTexture('mods/asphalt/asphalt_normal.png');
+  assert.equal(normal.colorSpace, THREE.NoColorSpace);
+  assert.equal(normal.wrapS, THREE.RepeatWrapping); assert.equal(normal.wrapT, THREE.RepeatWrapping);
+  assert.equal(await mods.loadTexture('mods/asphalt/asphalt_normal.png'), normal);
+  mods.replaceTexture('asphalt.dds', 'mods/asphalt/asphalt_normal.png');
+  assert.notEqual(await mods.textureFor('asphalt.dds'), normal, 'a replacement gets its own instance: the viewer edits it');
+});

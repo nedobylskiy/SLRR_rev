@@ -747,7 +747,6 @@ export class Viewer {
     this.rayOcclusion=new MapRaycastOcclusion(this.renderer);
     this.gpuOcclusion=new MapGpuOcclusion(this.renderer);
     this.postFx=new PostProcessing(this.renderer);
-    renderMods.decode=(bytes,path)=>this.texture(bytes,path);
     // Off by default: on Chrome/ANGLE (D3D11) getBufferSubData is a synchronous round trip to the GPU process
     // even after both fences signal. It measured 20–45 ms whenever that process was busy presenting, once per
     // interval, while the city route drew no faster with the verdicts applied.

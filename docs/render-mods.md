@@ -2,6 +2,7 @@
 
 Script mods ([script-mods.md](script-mods.md)) can also change how the game looks. A render mod can:
 
+- add normal, roughness and other maps to the game's materials;
 - replace any texture of a model with an image file, a URL, or a canvas or video that animates;
 - patch or replace the material of any mesh, for example with a three.js `ShaderMaterial`;
 - read the frame drawn behind a mesh (`slrrSceneColor`), for refraction, heat haze or glass;
@@ -106,6 +107,73 @@ render.patchMaterial({ mesh: 'ground_6295492_0' }, ({ three, uniforms }) => new 
 
 - **Instancing.** Map geometry is drawn as instanced and merged meshes that reuse your material. A vertex shader must apply `instanceMatrix` when `USE_INSTANCING` is defined (see the example). `MeshStandardMaterial` and other built-in materials already do this.
 - **Lost engine features.** A replacement material does not get the engine's own material features: baked lightmaps, static shadows, distance cutoff, vertex colours. Patch the standard material instead when you want to keep them. Include three's `fog` chunks and set `fog: true` if the material should fade with distance like the map.
+
+## Better surfaces: normal, roughness and other maps
+
+The stock maps carry one colour texture per surface. A mod can give a surface a full PBR set without replacing its material. Patch the game's `MeshStandardMaterial` and add maps to it. Baked lightmaps, static shadows, fog and the distance cutoff keep working, because the engine's material stays in place.
+
+```js
+render.loadTexture(source) // Promise<Texture>
+```
+
+`loadTexture` loads an extra texture from the same kinds of source as `replaceTexture`:
+- it comes back linear (`NoColorSpace`), as normal, roughness, metalness and AO maps need;
+- it has repeat wrapping;
+- it is loaded once per source.
+
+For a colour image, set `colorSpace = three.SRGBColorSpace`. Clone it to give meshes different tiling: clones share the GPU image.
+
+### Example: asphalt with a relief map
+
+The full mod is [examples/mods/asphalt-detail/index.js](../examples/mods/asphalt-detail/index.js). Copy its folder to `<game folder>/mods/asphalt-detail/` and put these images next to `index.js`:
+
+| File | Content | Needed |
+|---|---|---|
+| `asphalt_normal.png` | tangent-space normal map, OpenGL convention (green up) | yes |
+| `asphalt_roughness.png` | roughness, white = rough | no |
+| `asphalt.png` | a new colour texture for the asphalt | no; without it the stock colour stays |
+
+Free PBR texture sets (ambientCG, Poly Haven) ship exactly these maps. A DirectX-convention normal map (green down) works after flipping its green channel, or with `normalScale.set(1, -1)`.
+
+The mod matches the stock asphalt textures (`asphalt*.dds`, `asp_alap.dds`) and does this:
+
+```js
+export default async ({ render, three, path }) => {
+  if (render.hasFile(path('asphalt.png'))) render.replaceTexture(ASPHALT, path('asphalt.png'));
+  const normal = await render.loadTexture(path('asphalt_normal.png'));
+  render.patchMaterial(ASPHALT, ({ material }) => {
+    const relief = normal.clone();
+    relief.repeat.copy(material.map.repeat).multiplyScalar(DETAIL_REPEAT); // finer than the colour texture
+    relief.needsUpdate = true;
+    material.normalMap = relief;
+    material.normalScale.set(1, 1);
+    material.roughness = 0.85;
+    material.needsUpdate = true;
+  });
+};
+```
+
+- **Async mod function.** The mod is `async` and awaits its textures. The game waits for mods before it builds any map, so the maps exist by the time the patcher runs.
+- **`DETAIL_REPEAT`.** SLRR stretches one asphalt image over a large area. Repeating the relief several times per colour repeat keeps the grain visible up close.
+
+![Test-track asphalt without (left) and with (right) a normal map; the test used a coarse procedural relief so it shows at screenshot size](media/render-mods-asphalt.jpg)
+
+The same recipe works for any surface: concrete, kerbs, walls, grass. Use a different texture match and different images for each.
+
+### Which textures to target
+
+Texture names come from the map's SCX files. Stock names are often Hungarian: *alap* = base, *beton* = concrete, *fal* = wall, *víz* = water, *korlát* = barrier, *ablak* = window. To list what the current scene uses, run this in the browser console with the Vite dev server:
+
+```js
+const url = performance.getEntriesByType('resource').map(e => e.name).find(n => n.includes('/render-mods.ts'));
+const { renderMods } = await import(url);
+const off = renderMods.onFrame(({ scene }) => {
+  off(); // run once
+  const counts = new Map();
+  scene.traverse(o => { const p = o.material?.userData?.slrrTexturePath; if (p) counts.set(p, (counts.get(p) ?? 0) + 1); });
+  console.table([...counts].sort((a, b) => b[1] - a[1]));
+});
+```
 
 ## Shared uniforms and per-frame code
 
