@@ -1,4 +1,5 @@
 import type {PaintStroke} from '../engine/paint-stroke';
+import { renderMods } from './render-mods';
 import { advancePartFlap } from '../engine/part-flap';
 import {paintTargets} from './paint-targets';
 import {hasPaintSurface,isPaintSurface,paintSurfaceGeometry} from './paint-surface';
@@ -498,6 +499,7 @@ export class Viewer {
   };
   private postFx!: PostProcessing;
   /** Bloom, light balance and exposure for the main view; all off draws straight to the canvas. */
+  private readonly modBufferSize=new THREE.Vector2();private modFrameTime=0;
   setPostProcessing(settings: PostFxSettings) { this.postFx.setSettings(settings); }
   setRealReflectionsEnabled(enabled: boolean) {
     this.vehicleReflections.enabled = enabled; this.reflectionUniforms.dynamic.value = enabled ? 1 : 0;
@@ -745,6 +747,7 @@ export class Viewer {
     this.rayOcclusion=new MapRaycastOcclusion(this.renderer);
     this.gpuOcclusion=new MapGpuOcclusion(this.renderer);
     this.postFx=new PostProcessing(this.renderer);
+    renderMods.decode=(bytes,path)=>this.texture(bytes,path);
     // Off by default: on Chrome/ANGLE (D3D11) getBufferSubData is a synchronous round trip to the GPU process
     // even after both fences signal. It measured 20–45 ms whenever that process was busy presenting, once per
     // interval, while the city route drew no faster with the verdicts applied.
@@ -921,6 +924,9 @@ export class Viewer {
         padding:Math.max(1,car.vehicle.body.velocity.length()*(this.gpuOcclusion.intervalFrames/60+.1)),
       })),this.inspection.enabled&&this.inspectResident);
       this.profiler.measure('GPU occlusion CPU',()=>this.graphicsDiagnostics.pass('GPU occlusion',()=>this.gpuOcclusion.prepare(this.camera,this.staticMapRoot,this.geometryCutoff||this.inspection.enabled&&this.inspectResident||this.rayOcclusion.enabled,this.mapStream?.revision??0,this.mapStream?.consumeOcclusionChanges())));
+      {const buffer=this.renderer.getDrawingBufferSize(this.modBufferSize),seconds=now/1000;
+        renderMods.frame({time:seconds,dt:this.modFrameTime?Math.min(.25,seconds-this.modFrameTime):0,camera:renderCamera,renderer:this.renderer,scene:this.scene},buffer.x,buffer.y);
+        this.modFrameTime=seconds;}
       this.profiler.measure('Render CPU', () => this.graphicsDiagnostics.pass('Main color',()=>
         this.gpuOcclusion.renderMain(()=>this.rayOcclusion.renderMain(this.inspection.enabled&&this.inspectResident,()=>this.postFx.render(this.scene,renderCamera),this.earlyMapCulling?this.staticMapRoot:undefined))));
       this.profiler.measure('GPU occlusion debug CPU',()=>this.gpuOcclusion.renderDebug(renderCamera));
@@ -3209,9 +3215,11 @@ export class Viewer {
     const mapTextures = this.mapTextures;
     const vehicleTextures = this.vehicleTextures;
     const read=mapSurface?assetReadBatch(assets):(path:string)=>assets.read(path);
+    // Render mods may replace any texture by its original path (docs/render-mods.md).
+    const decode = (bytes: Uint8Array, path: string) => renderMods.textureFor(path) ?? this.texture(bytes, path);
     const loadTexture = (bytes: Uint8Array, path: string) => mapSurface
-      ? mapTextures.acquire(normalizePath(path), () => this.texture(bytes, path))
-      : vehicleTextures.acquire(assets, path, () => this.texture(bytes, path));
+      ? mapTextures.acquire(normalizePath(path), () => decode(bytes, path))
+      : vehicleTextures.acquire(assets, path, () => decode(bytes, path));
     for (const part of model.meshes) {
       if (!wanted()) break;
       const geometry = new THREE.BufferGeometry();
@@ -3253,6 +3261,7 @@ export class Viewer {
           if (!alpha) { alpha = textureAlphaMode(selected.bytes, selected.path, texture.image); this.alphaModes.set(alphaKey, alpha); }
           texture.colorSpace = THREE.SRGBColorSpace; texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
           material.map = texture; material.color.set(0xffffff); material.needsUpdate = true;
+          material.userData.slrrTexturePath = normalizePath(selected.path);
           const alphaEnabled = !part.paintMask && scxDiffuseUsesAlpha(model.version, part.materialFlags);
           if (alphaEnabled && alpha === 'cutout') { material.alphaTest = scxAlphaTestReference(model.version,part.materialFlags,part.alphaReference); material.transparent = opacity < 1; material.depthWrite = opacity === 1; }
           // Stock map textures such as cross.dds and falak*.dds carry an unused
@@ -3377,6 +3386,8 @@ export class Viewer {
         } catch (error) { detail?.dispose(); reflection?.dispose(); warnings.push(`SCX material layers ${part.name}: ${String(error)}`); }
       }
       if (generation !== this.generation) return warnings;
+      try { renderMods.patch(mesh, mapSurface ? 'map' : 'object'); }
+      catch (error) { warnings.push(`Render mod on ${part.name}: ${String(error)}`); }
     }
     return warnings;
   }

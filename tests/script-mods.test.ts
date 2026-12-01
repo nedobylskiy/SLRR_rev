@@ -12,6 +12,8 @@ test('script mods from the page and from mods/*.js hook Java before it runs; a b
     'mods/a-double.js': 'export default ({ hooks, jv }) => { hooks.after("game.Garage.price", (call, r) => jv("int", r.value * 2)); };',
     'mods/broken.js': 'export default () => { throw new Error("boom"); };',
     'mods/readme.txt': 'not a mod',
+    'mods/c-folder/index.js': 'export default ({ path, log }) => { log(path("water.png")); };',
+    'mods/c-folder/helper.js': 'export default () => { throw new Error("helpers are not mods"); };',
   };
   const assets = new Assets(Object.keys(files).map(path => ({ path, size: files[path].length })), async path => new TextEncoder().encode(files[path]));
   const jvm = new SlrrJvm({ resolveImport: ({ className }) => className === 'game.Garage' ? { path: 'Garage.java', source } : null });
@@ -22,7 +24,8 @@ test('script mods from the page and from mods/*.js hook Java before it runs; a b
   const loaded = await loadScriptMods(jvm, assets, (level, message) => events.push(`${level}:${message}`),
     code => import(`data:text/javascript,${encodeURIComponent(code)}`));
   delete globalThis.slrrMods;
-  assert.deepEqual(loaded, ['tax', 'mods/a-double.js', 'mods/b-discount.js']);
+  assert.deepEqual(loaded, ['tax', 'mods/a-double.js', 'mods/b-discount.js', 'mods/c-folder/index.js']);
+  assert.ok(events.includes('info:[mods/c-folder/index.js] mods/c-folder/water.png'), 'path() resolves next to the mod');
   assert.ok(events.includes('error:Script mod mods/broken.js: boom'));
   await jvm.loadClass('game.Garage');
   // Hooks nest in load order: b-discount(a-double(tax(price))). (100 + 10) * 2 - 1.

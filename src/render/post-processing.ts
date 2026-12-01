@@ -1,8 +1,9 @@
 import {
-  AdditiveBlending, HalfFloatType, LinearFilter, Mesh, NearestFilter, NoBlending, OrthographicCamera, PlaneGeometry,
+  AdditiveBlending, FramebufferTexture, type Scene, HalfFloatType, LinearFilter, Mesh, NearestFilter, NoBlending, OrthographicCamera, PlaneGeometry,
   RGBAFormat, ShaderMaterial, UnsignedByteType, Vector2, WebGLRenderTarget,
   type Camera, type Object3D, type Texture, type TextureDataType, type WebGLRenderer,
 } from 'three';
+import { renderMods, SCENE_COLOR_LAYER } from './render-mods';
 import { balanceExposureRange, DEFAULT_POST_FX, postFxActive, type PostFxSettings } from './post-fx-settings';
 
 /** Mid-grey the light balance steers the (centre-weighted, log) average towards. */
@@ -137,6 +138,7 @@ export function bloomNormalization(levels: number, radius: number): number {
 export class PostProcessing {
   private settings: PostFxSettings = { ...DEFAULT_POST_FX };
   private scene?: WebGLRenderTarget;
+  private sceneCopy?: FramebufferTexture;
   private levels: WebGLRenderTarget[] = [];
   private luminance?: WebGLRenderTarget;
   private adapted: WebGLRenderTarget[] = [];
@@ -172,11 +174,11 @@ export class PostProcessing {
   /** Draw the scene to the canvas, through the effects when any is on. */
   render(scene: Object3D, camera: Camera): void {
     const renderer = this.renderer;
-    if (!this.active) { renderer.render(scene, camera); return; }
+    if (!this.active) { this.renderScene(scene, camera, null); return; }
     this.allocate();
     const previousTarget = renderer.getRenderTarget(), autoReset = renderer.info.autoReset;
     renderer.setRenderTarget(this.scene!);
-    renderer.render(scene, camera);
+    this.renderScene(scene, camera, this.scene!);
     // Keep the frame's draw statistics: the post passes add to them instead of resetting them.
     renderer.info.autoReset = false;
     const shadows = renderer.shadowMap.enabled, autoClear = renderer.autoClear;
@@ -204,7 +206,45 @@ export class PostProcessing {
     }
   }
 
+  /** The scene into the bound target. When render mods ask for the scene colour, in two passes:
+   * everything but the scene-colour layer, then (with that frame as `slrrSceneColor`) only that layer
+   * on top, against the same depth buffer. */
+  private renderScene(scene: Object3D, camera: Camera, target: WebGLRenderTarget | null): void {
+    const renderer = this.renderer;
+    const size = renderer.getDrawingBufferSize(new Vector2());
+    // A hidden canvas has a zero-sized drawing buffer: nothing to copy, nothing to see.
+    if (!renderMods.sceneColorWanted || size.x < 1 || size.y < 1) { renderer.render(scene, camera); return; }
+    renderMods.assignSceneColorLayer(scene);
+    const mask = camera.layers.mask;
+    camera.layers.disable(SCENE_COLOR_LAYER);
+    try { renderer.render(scene, camera); } finally { camera.layers.mask = mask; }
+    let color: Texture;
+    if (target && target.samples > 0) color = target.texture; // resolved at the end of the pass; the next pass draws into the MSAA buffer
+    else {
+      const type = target ? target.texture.type : UnsignedByteType;
+      if (!this.sceneCopy || this.sceneCopy.image.width !== size.x || this.sceneCopy.image.height !== size.y || this.sceneCopy.type !== type) {
+        this.sceneCopy?.dispose();
+        this.sceneCopy = new FramebufferTexture(size.x, size.y); this.sceneCopy.type = type;
+        this.sceneCopy.minFilter = this.sceneCopy.magFilter = LinearFilter;
+      }
+      renderer.copyFramebufferToTexture(this.sceneCopy);
+      color = this.sceneCopy;
+    }
+    renderMods.uniforms.slrrSceneColor.value = color;
+    renderMods.uniforms.slrrSceneColorLinear.value = target ? 1 : 0;
+    const background = (scene as Scene).background ?? null, autoClear = renderer.autoClear, autoReset = renderer.info.autoReset, shadows = renderer.shadowMap.autoUpdate;
+    if ((scene as Scene).isScene) (scene as Scene).background = null;
+    renderer.autoClear = false; renderer.info.autoReset = false; renderer.shadowMap.autoUpdate = false;
+    camera.layers.set(SCENE_COLOR_LAYER);
+    try { renderer.render(scene, camera); }
+    finally {
+      camera.layers.mask = mask; renderer.autoClear = autoClear; renderer.info.autoReset = autoReset; renderer.shadowMap.autoUpdate = shadows;
+      if ((scene as Scene).isScene) (scene as Scene).background = background;
+    }
+  }
+
   dispose(): void {
+    this.sceneCopy?.dispose();
     this.release();
     for (const material of [this.prefilter, this.down, this.up, this.lum, this.adapt, this.composite]) material.dispose();
     this.quad.geometry.dispose();

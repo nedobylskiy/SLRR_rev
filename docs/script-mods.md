@@ -4,6 +4,8 @@ A script mod is a JavaScript module that runs inside the game before its Java co
 
 This is meant for modding SLRR_rev itself: balance tweaks, debugging tools, and above all the multiplayer layer. The multiplayer layer has to see and veto game actions such as buying, repairing or installing parts without patching each original class.
 
+Mods can also replace textures and materials and add shaders: see [render-mods.md](render-mods.md).
+
 The API lives in the [`slrr-jvm`](../packages/slrr-jvm/README.md#method-hooks) package. The game side is in [script-mods.ts](../src/runtime/script-mods.ts).
 
 ## Where mods come from
@@ -11,7 +13,7 @@ The API lives in the [`slrr-jvm`](../packages/slrr-jvm/README.md#method-hooks) p
 Mods are loaded once per game boot, after the host natives are registered and before the first Java class runs. They load in this order:
 
 1. **Page mods.** Functions in `globalThis.slrrMods`, in array order. A page, a userscript, an embedding app or the standalone client puts them there before the game boots.
-2. **Folder mods.** Every `mods/*.js` (or `.mjs`) file in the game folder, in name order. Each file is an ES module whose default export is the mod function.
+2. **Folder mods.** In the game folder, every `mods/<name>.js` file and every `mods/<name>/index.js` (or `.mjs`), in name order. Each is an ES module whose default export is the mod function. A mod folder can hold its other files next to `index.js` (textures, data); only `index.js` runs. Relative `import` between mod files is not supported, so bundle a multi-file mod into one module.
 
 A mod that throws is reported in the Java event log and skipped. The other mods still load.
 
@@ -31,6 +33,9 @@ The mod function receives:
 | `natives` | the native registry: add host methods with `register` / `registerAsync` |
 | `jvm` | the `SlrrJvm` instance (`invokeAsync`, `constructAsync`, `get`, `set`, …) |
 | `jv(type, value)`, `nil()` | build Java values |
+| `render` | textures, materials, shaders and per-frame code of the renderer ([render-mods.md](render-mods.md)) |
+| `three` | the game's three.js, for building materials and textures |
+| `path(file)` | a path next to this mod: `path('water.png')` in `mods/water/index.js` is `mods/water/water.png` |
 | `mod` | this mod's name (file path or function name) |
 | `log(text)` | writes to the game's Java event log |
 
