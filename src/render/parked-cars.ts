@@ -84,6 +84,8 @@ export class ParkedCars {
   }
 
   get count() { return this.cars.size; }
+  /** Bodies of the cars in the world (not hidden ones). */
+  bodies() { return [...this.cars].filter(car => car.enabled).map(car => car.body); }
   get awake() { let n = 0; for (const car of this.cars) if (car.enabled && !car.sleeping) n++; return n; }
 
   /**

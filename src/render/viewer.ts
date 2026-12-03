@@ -419,6 +419,13 @@ export class Viewer {
       },
       loadCar:async(assets,pack,id)=>{const template=await this.trafficTemplate(assets,{pack,id,weight:1});return {group:template.group,bounds:template.bounds,mass:template.mass,wheels:template.wheels};},
       parkedCars:this.parkedCars,
+      loadCharacter:(assets,id)=>loadSkinnedCharacter(assets,async(bytes,path)=>{
+        const key=path.toLowerCase();let texture=this.javaCharacterTextures.get(key);
+        if(!texture){texture=this.texture(bytes,path);this.javaCharacterTextures.set(key,texture);texture.catch(()=>this.javaCharacterTextures.delete(key));}
+        return (await texture).clone();
+      },'humans.rpk',id),
+      vehicles:()=>{const bodies=this.parkedCars.bodies();if(this.trafficPeer)bodies.push(this.trafficPeer.body);for(const car of this.trafficCars)if(car.active)bodies.push(car.vehicle.body);return bodies;},
+      timeScale:()=>this.scriptTimeScale?.()??1,
       freeCamera:enabled=>{
         if(enabled){
           if(!this.worldEditRestore)this.worldEditRestore={inspection:this.inspection.enabled,resident:this.inspectResident};
@@ -879,6 +886,7 @@ export class Viewer {
       // Cars placed by engine mods: whole cars that sleep until the player (or another of them) hits them.
       if(this.parkedCars.count)this.profiler.measure('Placed cars CPU',()=>{if(!this.vehiclePhysics.runsTickContacts)this.parkedCars.contacts(this.trafficPeer);this.parkedCars.update(this.parkedPrevious===undefined||(this.scriptTimeScale?.()??1)<=0?0:(now-this.parkedPrevious)/1000);});
       this.parkedPrevious=now;
+      worldMods.update(now);
       this.profiler.measure('Driver IK CPU',()=>{this.driverIk?.update();
       for(const binding of this.javaDrivers.values())if(binding.driver){
         binding.driver.root.visible=this.driverCameraChassis!==binding.chassis&&(this.javaRenderNodes.get(binding.node.id)?.visible??false);

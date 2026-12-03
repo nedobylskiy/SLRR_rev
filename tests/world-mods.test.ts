@@ -35,6 +35,7 @@ test('placed cars are whole cars: asleep where put, woken by a hit, asleep again
     loadModel: async () => { throw new Error('no models in this test'); },
     loadCar: async () => { carLoads++; return { group: car, bounds, mass: 1200, wheels: wheels as never }; },
     parkedCars, freeCamera: () => undefined,
+    loadCharacter: async () => { throw new Error('no people'); }, vehicles: () => [], timeScale: () => 1,
   };
   const world = new WorldMods(); world.attach(host);
   const maps: string[] = [];
@@ -87,7 +88,8 @@ test('placed objects get CFG collision boxes that follow every move', async () =
   const collision = new MapCollision(), scene = new THREE.Scene();
   const host: WorldHost = { scene, container: {} as HTMLElement, camera: () => new THREE.PerspectiveCamera(), generation: () => 1,
     loadModel: async () => new THREE.Group().add(new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1))) as THREE.Group,
-    loadCar: async () => { throw new Error('no cars'); }, parkedCars: new ParkedCars(), freeCamera: () => undefined };
+    loadCar: async () => { throw new Error('no cars'); }, parkedCars: new ParkedCars(), freeCamera: () => undefined,
+    loadCharacter: async () => { throw new Error('no people'); }, vehicles: () => [], timeScale: () => 1 };
   const cfg = 'render 0x10 0 0 0 0 0 0\nbody 0 0 0 0 0 0 0 box 0.5 1 0.5\n';
   const data = new Uint8Array([...new TextEncoder().encode('ICFG\0\0\0\0object\0'), ...new TextEncoder().encode(cfg)]);
   const assets = { resource: async () => ({ packPath: 'objects.rpk', entry: { type: 8, data } }) } as unknown as Assets;
@@ -120,4 +122,44 @@ test('a mod keeps JSON data under its own prefix', () => {
   editor.remove('layout:maps/city.rpk');
   assert.equal(editor.get('layout:maps/city.rpk'), undefined);
   assert.equal(other.get('x'), 1);
+});
+
+test('an NPC lists the animations that fit its skeleton (its own first), plays one at a speed, and holds a pose', async () => {
+  const { npcAnimations, WorldNpc } = await import('../src/render/world-npc');
+  const bones = [{ name: 'root', parent: -1 }, { name: 'hip', parent: 0 }];
+  const catalog = {
+    models: [{ id: 0x10, name: 'gambler_jit', family: 'gambler_jit', bones }],
+    animations: [
+      { id: 0x21, name: 'worker_walk', bones }, { id: 0x22, name: 'gambler_jitter', bones },
+      { id: 0x23, name: 'dog_run', bones: [{ name: 'root', parent: -1 }] },
+    ],
+  } as never;
+  assert.deepEqual(npcAnimations(catalog, 0x10).map(a => [a.name, a.own]), [['gambler_jitter', true], ['worker_walk', false]]);
+  // A stand-in skinned character: records what the NPC asks of it.
+  const calls: string[] = [];
+  let time = 0, playing = false, speed = 1;
+  const root = new THREE.Group(); root.add(new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.8, 0.3)));
+  const character = {
+    root, meshes: [], bone: 'root', axis: new THREE.Vector3(0, 1, 0), isRagdoll: false,
+    get playbackTime() { return time; },
+    refresh() {}, stopRagdoll() {}, update() { if (playing) time += 0.1 * speed; }, pauseSimulation() {},
+    setPose: () => { calls.push('rest'); playing = false; time = 0; },
+    loadOriginalClip: async (_: unknown, id: number) => ({ clip: { name: `clip${id}`, duration: 2 } }),
+    playClip: (clip: { name: string }, play: boolean) => { calls.push(`play ${clip.name}`); playing = play; time = 0; },
+    setPlaybackLoop() {}, setPlaybackSpeed: (value: number) => { speed = value; }, seek: (value: number) => { time = value; },
+    setPlaybackPlaying: (value: boolean) => { playing = value; }, dispose() {},
+  };
+  const npc = new WorldNpc(character as never, {} as Assets);
+  assert.ok(Math.abs(npc.bounds.min.y) < 1e-6, 'feet stand at the group origin');
+  assert.ok(Math.abs(npc.height - 1.8) < 1e-6);
+  await npc.setAnimation({ id: 0x22, speed: 2 });
+  assert.deepEqual(calls, ['play clip34']);
+  npc.update(0, []); npc.update(16, []);
+  assert.ok(Math.abs(npc.animation().time - 0.4) < 1e-9, "two frames at double speed");
+  await npc.setAnimation({ time: 1.25, playing: false });
+  npc.update(32, []);
+  assert.deepEqual({ ...npc.animation() }, { id: 0x22, speed: 2, time: 1.25, playing: false, loop: true, name: 'clip34', duration: 2 }, 'paused at 1.25 s: a fixed pose');
+  await npc.setAnimation({ id: null });
+  assert.equal(calls.at(-1), 'rest', 'no animation: the rest pose');
+  assert.equal(npc.animation().duration, 0);
 });

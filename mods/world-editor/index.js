@@ -64,7 +64,9 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
       else if (raw.type === 'object' && typeof raw.item === 'string') {
         const vector = (value, fallback) => Array.isArray(value) && value.length === 3 && value.every(n => Number.isFinite(Number(n))) ? value.map(Number) : fallback;
         out.push({ type: 'object', id: newId(), name: name || raw.item, item: raw.item, position: vector(raw.position, [0, 0, 0]), rotation: vector(raw.rotation, [0, 0, 0]),
-          physics: raw.physics === true, collision: raw.collision !== false, visible: raw.visible !== false });
+          physics: raw.physics === true, collision: raw.collision !== false, visible: raw.visible !== false,
+          ...(raw.animation && typeof raw.animation === 'object' ? { animation: cleanAnimation(raw.animation) } : {}),
+          ...(raw.ragdoll === false ? { ragdoll: false } : {}) });
       } else problems.push(`unknown entry ${JSON.stringify(raw).slice(0, 60)}`);
     }
     return out;
@@ -74,7 +76,8 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
   const place = async node => {
     errors.delete(node.id);
     try {
-      const object = await world.spawn(node.item, { position: node.position, rotation: node.rotation, physics: node.physics, collision: node.collision });
+      const object = await world.spawn(node.item, { position: node.position, rotation: node.rotation, physics: node.physics, collision: node.collision,
+        animation: node.animation, ragdoll: node.ragdoll !== false });
       if (!locate(node.id) || objects.has(node.id)) { object.remove(); return; } // deleted or replaced meanwhile
       objects.set(node.id, object);
       if (!shown(node)) object.setVisible(false);
@@ -205,11 +208,14 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
         const eye = el('span', 'we-eye', node.visible === false ? '◌' : '●');
         eye.title = node.visible === false ? 'Show' : 'Hide';
         eye.onclick = event => { event.stopPropagation(); node.visible = node.visible === false; applyVisibility(); save(); refresh(); };
-        const icon = el('span', 'we-icon', node.type === 'group' ? '▣' : node.item.startsWith('cars/') ? '🚗' : '◆');
+        const icon = el('span', 'we-icon', node.type === 'group' ? '▣' : kindIcon(node.item));
         const name = el('span', 'we-name', node.name);
         if (node.type === 'group') name.append(el('span', 'we-count', ` ${objectNodes(node.children).length}`));
         const placed = node.type === 'object' && objects.get(node.id);
-        if (placed && node.item.startsWith('cars/')) name.append(el('span', placed.asleep ? 'we-tag we-asleep' : 'we-tag', placed.asleep ? 'asleep' : 'awake'));
+        if (placed?.npc) {
+          const state = placed.npc.animation();
+          name.append(el('span', placed.npc.fallen ? 'we-tag' : 'we-tag we-asleep', placed.npc.fallen ? 'fallen' : state.id === null ? 'rest pose' : state.playing ? state.name : `${state.name} · pose`));
+        } else if (placed && node.item.startsWith('cars/')) name.append(el('span', placed.asleep ? 'we-tag we-asleep' : 'we-tag', placed.asleep ? 'asleep' : 'awake'));
         else if (placed?.physics) name.append(el('span', 'we-tag', 'physics'));
         if (errors.has(node.id)) { row.classList.add('failed'); row.title = errors.get(node.id); }
         name.ondblclick = event => { event.stopPropagation(); rename(node, name); };
@@ -300,6 +306,7 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
   const fields = {};
   function renderInspector() {
     inspector.replaceChildren();
+    npcTime = undefined;
     const node = selected();
     if (!node) { inspector.append(el('div', 'we-hint', 'Click an object in the world or in the tree. Left drag turns the camera, right drag pans, the wheel zooms.')); return; }
     const name = document.createElement('input'); name.className = 'we-input we-wide'; name.value = node.name;
@@ -332,6 +339,7 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
     row('Position', 'position', 0.1, ['X (m)', 'Y, height (m)', 'Z (m)']);
     row('Rotation', 'rotation', 1, ['Pitch (°)', 'Yaw, heading (°)', 'Roll (°)']);
     inspector.append(grid);
+    if (object?.npc) { renderNpc(node, object); return; }
     const car = node.item.startsWith('cars/');
     const physicsOn = object ? object.physics : !!node.physics;
     // Cars are always whole cars; the box says whether one waits asleep until it is hit.
@@ -356,6 +364,64 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
       button('Focus', '', () => focusSelected(), 'Point the camera at it (F)'));
     if (!object && errors.has(node.id)) tools.append(button('Retry', '', async () => { await place(node); select(node.id); }));
     inspector.append(tools);
+  }
+
+  // ---- NPC: animation, speed, loop, a held pose, falling over ------------------------------------------
+  let npcTime;   // { slider, number } of the selected NPC, kept current while it plays
+  async function renderNpc(node, object) {
+    const npc = object.npc, state = npc.animation();
+    const animationSelect = document.createElement('select'); animationSelect.className = 'we-input we-wide';
+    animationSelect.append(new Option('None (rest pose)', ''));
+    inspector.append(labelled('Animation', animationSelect));
+    const speed = document.createElement('input'); speed.type = 'number'; speed.className = 'we-input we-time'; speed.min = '0'; speed.max = '10'; speed.step = '0.1'; speed.value = String(state.speed);
+    speed.title = '1 is the original speed';
+    const loop = checkbox('Loop', state.loop, value => change({ loop: value }));
+    const play = button(state.playing ? 'Pause' : 'Play', '', () => change({ playing: !npc.animation().playing, time: npc.animation().time }), 'Play the animation, or hold the current frame as a pose');
+    const playback = el('div', 'we-row-buttons'); playback.append(el('span', 'we-label', 'Speed'), speed, loop, play);
+    inspector.append(playback);
+    const slider = document.createElement('input'); slider.type = 'range'; slider.className = 'we-wide'; slider.min = '0'; slider.step = '0.01';
+    const number = document.createElement('input'); number.type = 'number'; number.className = 'we-input we-time'; number.min = '0'; number.step = '0.05';
+    slider.title = number.title = 'Time in the animation (s). Moving it holds that frame: a fixed pose.';
+    const timeRow = el('div', 'we-row-buttons'); timeRow.append(el('span', 'we-label', 'Time'), slider, number, el('span', 'we-hint we-duration'));
+    inspector.append(timeRow);
+    const showTime = () => {
+      const now = npc.animation();
+      slider.max = String(Math.max(0.01, now.duration)); slider.value = String(now.time);
+      if (document.activeElement !== number) number.value = now.time.toFixed(2);
+      timeRow.querySelector('.we-duration').textContent = now.id === null ? '' : `of ${now.duration.toFixed(2)} s`;
+      for (const control of [slider, number, speed, loop.querySelector('input'), play]) control.disabled = now.id === null;
+      play.textContent = now.playing ? 'Pause' : 'Play';
+    };
+    npcTime = { node, object, show: showTime };
+    showTime();
+    const flags = el('div', 'we-row-buttons');
+    flags.append(checkbox('Falls when hit', npc.ragdoll, value => { npc.setRagdoll(value); node.ragdoll = value; save(); }));
+    if (npc.fallen) flags.append(button('Stand up', '', () => { npc.standUp(); refresh(); }));
+    inspector.append(flags);
+    const tools = el('div', 'we-row-buttons');
+    tools.append(button('To ground', '', () => settle(), 'Drop onto the ground (G)'), button('Focus', '', () => focusSelected(), 'Point the camera at it (F)'));
+    inspector.append(tools);
+
+    async function change(next) {
+      try { await npc.setAnimation(next); } catch (error) { status(String(error.message ?? error), true); }
+      const now = npc.animation();
+      node.animation = { id: now.id, speed: now.speed, time: Number(now.time.toFixed(3)), playing: now.playing, loop: now.loop };
+      save(); showTime(); renderTree();
+    }
+    speed.onchange = () => change({ speed: Number(speed.value) });
+    const hold = value => change({ time: Number(value), playing: false });
+    slider.oninput = () => { number.value = Number(slider.value).toFixed(2); void npc.setAnimation({ time: Number(slider.value), playing: false }).then(showTime); };
+    slider.onchange = () => hold(slider.value);
+    number.onchange = () => hold(number.value);
+    animationSelect.onchange = () => change({ id: animationSelect.value === '' ? null : Number(animationSelect.value), time: 0 });
+    // The list needs the game's catalogue; fill it when it arrives.
+    try {
+      const list = await npc.animations();
+      if (npcTime?.object !== object) return;
+      for (const animation of list) animationSelect.append(new Option(`${animation.own ? '★ ' : ''}${animation.name}`, String(animation.id)));
+      animationSelect.value = state.id === null ? '' : String(state.id);
+      if (!list.length) animationSelect.title = 'No animation fits this model: it stands in its rest pose';
+    } catch (error) { status(String(error.message ?? error), true); }
   }
 
   function edit(live) {
@@ -445,12 +511,17 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
   async function addObject(item, { position, physics, onGround }) {
     const node = { type: 'object', id: newId(), name: item.name, item: item.key, position: position.map(n => Number(n.toFixed(3))), rotation: [0, 0, 0],
       physics: item.kind === 'car' ? !!physics : undefined, collision: true, visible: true };
+    if (item.kind === 'npc') {
+      // A person starts with its own first animation (its idle "jitter" or walk), if it has one.
+      const own = (await world.animations(item).catch(() => [])).find(animation => animation.own);
+      node.animation = { id: own ? own.id : null, speed: 1, time: 0, playing: true, loop: true };
+    }
     const list = targetList();
     list.push(node);
     refresh();
     status(`Loading ${item.name}…`);
     try {
-      const object = await world.spawn(item, { position: node.position, rotation: node.rotation, physics: node.physics, onGround });
+      const object = await world.spawn(item, { position: node.position, rotation: node.rotation, physics: node.physics, onGround, animation: node.animation });
       if (!locate(node.id)) { object.remove(); return; }
       objects.set(node.id, object);
       Object.assign(node, object.pose());
@@ -520,7 +591,7 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
       if (item.category !== group) { group = item.category; list.append(el('div', 'we-list-head', group)); }
       const row = el('button', 'we-list-item');
       row.type = 'button';
-      row.append(el('span', 'we-icon', item.kind === 'car' ? '🚗' : '◆'), el('span', 'we-name', item.name), el('span', 'we-key', item.key));
+      row.append(el('span', 'we-icon', kindIcon(item.key)), el('span', 'we-name', item.name), el('span', 'we-key', item.key));
       row.title = 'Click, then click the ground to place it. Double-click places it in front of the camera.';
       row.onclick = () => arm(item, carPhysics.querySelector('input').checked);
       row.ondblclick = () => { disarm(); closeCatalog(); void addObject(item, { position: world.viewTarget().toArray(), physics: carPhysics.querySelector('input').checked, onGround: true }); };
@@ -564,7 +635,8 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
   }
   const strip = nodes => nodes.map(node => node.type === 'group'
     ? { type: 'group', name: node.name, open: node.open, visible: node.visible, children: strip(node.children) }
-    : { type: 'object', name: node.name, item: node.item, position: node.position, rotation: node.rotation, physics: !!node.physics, collision: node.collision, visible: node.visible });
+    : { type: 'object', name: node.name, item: node.item, position: node.position, rotation: node.rotation, physics: !!node.physics, collision: node.collision, visible: node.visible,
+      ...(node.animation ? { animation: node.animation } : {}), ...(node.ragdoll === false ? { ragdoll: false } : {}) });
 
   fileInput.onchange = async () => {
     const file = fileInput.files?.[0];
@@ -633,13 +705,14 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
   let carStates = '';
   setInterval(() => {
     if (!open) return;
-    const states = objectNodes().map(node => objects.get(node.id)?.asleep ? 1 : 0).join('');
+    if (npcTime && npcTime.object.npc.animation().playing) npcTime.show();
+    const states = objectNodes().map(node => { const object = objects.get(node.id); return object?.npc ? (object.npc.fallen ? 'f' : 'n') : object?.asleep ? 1 : 0; }).join('');
     if (states === carStates) return;
     carStates = states;
     renderTree();
     const node = selected(), state = inspector.querySelector('.we-car-state');
     if (state && node) state.textContent = objects.get(node.id)?.asleep ? 'now asleep' : 'now awake';
-  }, 500);
+  }, 150);
 
   function refresh() {
     renderTree();
@@ -653,6 +726,12 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
 };
 
 // ---- tiny DOM helpers --------------------------------------------------------------------------------------------------
+function kindIcon(key) { return key.startsWith('cars/') ? '🚗' : key.startsWith('humans.rpk') ? '👤' : '◆'; }
+function cleanAnimation(raw) {
+  const number = (value, fallback) => Number.isFinite(Number(value)) ? Number(value) : fallback;
+  return { id: raw.id === null || raw.id === undefined ? null : number(raw.id, null), speed: Math.max(0, Math.min(10, number(raw.speed, 1))),
+    time: Math.max(0, number(raw.time, 0)), playing: raw.playing !== false, loop: raw.loop !== false };
+}
 function el(tag, className = '', text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -715,6 +794,8 @@ const CSS = `
 .world-editor .we-name{overflow:hidden;text-overflow:ellipsis}
 .world-editor .we-count{color:#7d909c}
 .world-editor .we-tag{margin-left:6px;font-size:10px;padding:0 4px;border-radius:3px;background:#3b2f12;color:#ffc23d}
+.world-editor .we-time{width:64px}
+.world-editor input[type=range].we-wide{flex:1;min-width:80px}
 .world-editor .we-asleep{background:#1d2b36;color:#8fb7d4}
 .world-editor .we-drop-tail{min-height:18px}
 .world-editor .we-drop-tail.over{border-top:2px solid #3a8cc0}

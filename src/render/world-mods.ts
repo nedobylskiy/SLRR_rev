@@ -9,6 +9,11 @@ import type { MapTerrain } from '../engine/map-terrain';
 import { mapRenderResource, parseIcfg } from '../engine/map-objects';
 import { poseMatrix } from '../engine/transforms';
 import type { ParkedCar, ParkedCars, ParkedCarTemplate } from './parked-cars';
+import type { RigidBody3D } from '../engine/rigid-body-3d';
+import { loadCharacterCatalog } from './character-catalog';
+import type { SkinnedCharacter } from './skinned-character';
+import { npcAnimations, WorldNpc, type NpcAnimationInfo, type NpcAnimationState } from './world-npc';
+export type { NpcAnimationInfo, NpcAnimationState } from './world-npc';
 
 /**
  * The world of engine mods: put the game's own objects and cars into the loaded map, move and turn
@@ -17,15 +22,15 @@ import type { ParkedCar, ParkedCars, ParkedCarTemplate } from './parked-cars';
  * when another map loads (a mod that keeps a layout places it again on `onMap`).
  */
 
-/** One thing that can be placed: a map object of objects.rpk or a car. */
+/** One thing that can be placed: a map object of objects.rpk, a car, or a person (NPC) of humans.rpk. */
 export interface WorldCatalogItem {
   /** `pack:0xid`, stable across sessions: what a saved layout refers to. */
   readonly key: string;
-  readonly kind: 'object' | 'car';
+  readonly kind: 'object' | 'car' | 'npc';
   readonly pack: string;
   readonly id: number;
   readonly name: string;
-  /** objects.rpk folder (lamp, obstacles, tree, wall…) or the car folder (traffic, racers…). */
+  /** objects.rpk folder (lamp, obstacles, tree, wall…), the car folder (cars/traffic…) or the people folder (people/pedestrians…). */
   readonly category: string;
 }
 
@@ -42,6 +47,26 @@ export interface WorldSpawnOptions extends Partial<WorldPose> {
   collision?: boolean;
   /** Put the lowest point on the ground under `position`. Default false. */
   onGround?: boolean;
+  /** NPCs: what they play (default: nothing, the rest pose). */
+  animation?: Partial<NpcAnimationState>;
+  /** NPCs: knocked over by cars as a ragdoll. Default true. */
+  ragdoll?: boolean;
+}
+
+/** The person-only part of a placed NPC. */
+export interface WorldNpcControls {
+  /** The animation now: id (null = rest pose), name, duration (s), time (s), speed, playing, loop. */
+  animation(): NpcAnimationState & { name: string; duration: number };
+  /** Change any part: `{ id }` picks an animation, `{ time, playing: false }` holds a pose, `{ speed }`… */
+  setAnimation(state: Partial<NpcAnimationState>): Promise<void>;
+  /** Animations that fit this model, its own first. */
+  animations(): Promise<NpcAnimationInfo[]>;
+  readonly ragdoll: boolean;
+  setRagdoll(enabled: boolean): void;
+  /** Lying after a car hit it. */
+  readonly fallen: boolean;
+  /** Stand up again where it was put. */
+  standUp(): void;
 }
 
 export interface WorldObject {
@@ -69,6 +94,8 @@ export interface WorldObject {
   bounds(): THREE.Box3;
   /** Bounding box in the object's own axes (draw it under a group that carries `object3d.matrix`). */
   localBounds(): THREE.Box3;
+  /** Set for NPCs: animation and ragdoll. */
+  readonly npc?: WorldNpcControls;
   remove(): void;
 }
 
@@ -95,6 +122,8 @@ export interface ModWorld {
   onMap(listener: (map: WorldMapInfo) => void): () => void;
   /** Everything that can be placed. Built once per game folder. */
   catalog(): Promise<readonly WorldCatalogItem[]>;
+  /** Animations an NPC model can play (its own first). */
+  animations(item: WorldCatalogItem | string): Promise<NpcAnimationInfo[]>;
   spawn(item: WorldCatalogItem | string, options?: WorldSpawnOptions): Promise<WorldObject>;
   /** Objects placed by this mod and still in the world. */
   objects(): readonly WorldObject[];
@@ -131,6 +160,12 @@ export interface WorldHost {
   loadCar(assets: Assets, pack: string, id: number): Promise<ParkedCarTemplate>;
   /** Steps placed cars and feeds them the player's contacts. */
   readonly parkedCars: ParkedCars;
+  /** A person of humans.rpk, its own copy (skinned meshes cannot be shared). */
+  loadCharacter(assets: Assets, id: number): Promise<SkinnedCharacter>;
+  /** Car bodies that can knock NPCs over: the player, traffic, placed cars. */
+  vehicles(): RigidBody3D[];
+  /** Game speed (0 while paused). */
+  timeScale(): number;
   /** Free camera on or off; returns its controls and the element that takes the mouse. */
   freeCamera(enabled: boolean): { camera: THREE.PerspectiveCamera; surface: HTMLElement; controls: { target: THREE.Vector3; enabled: boolean; update(): void } } | undefined;
 }
@@ -147,6 +182,8 @@ interface Blueprint {
   movable: boolean;
   /** Cars: the traffic template a whole car is built from. */
   car?: ParkedCarTemplate;
+  /** NPCs: the person itself (never cached: each NPC has its own skeleton). */
+  npc?: WorldNpc;
 }
 
 const toRadians = THREE.MathUtils.degToRad, toDegrees = THREE.MathUtils.radToDeg;
@@ -201,6 +238,12 @@ export async function buildWorldCatalog(assets: Assets): Promise<WorldCatalogIte
       if (car) items.push({ key: `${path}:0x${entry.typeId.toString(16)}`, kind: 'car', pack: path, id: entry.typeId, name: entry.alias, category: `cars/${folder}` });
     }
   } catch (error) { console.warn(`World catalog ${path}:`, error); }
+  // People: every humans.rpk model with a skeleton (pedestrians, drivers, the start girl).
+  if (assets.byPath.has('humans.rpk')) try {
+    for (const model of (await loadCharacterCatalog(assets)).models)
+      items.push({ key: `humans.rpk:0x${model.id.toString(16)}`, kind: 'npc', pack: 'humans.rpk', id: model.id, name: model.name,
+        category: `people/${model.path.replaceAll('\\', '/').split('/')[1] ?? 'other'}` });
+  } catch (error) { console.warn('World catalog humans.rpk:', error); }
   return items;
 }
 
@@ -320,8 +363,15 @@ export class WorldMods {
     const { host, map } = this.require();
     const entry = typeof item === 'string' ? (await this.catalog(map.assets)).find(candidate => candidate.key.toLowerCase() === item.toLowerCase()) : item;
     if (!entry) throw new Error(`Nothing to place called ${String(item)}`);
-    const blueprint = await this.blueprint(entry, host, map);
-    if (this.loaded !== map || map.generation !== host.generation()) throw new Error('The map changed while the object was loading');
+    let blueprint: Blueprint;
+    if (entry.kind === 'npc') {
+      const npc = new WorldNpc(await host.loadCharacter(map.assets, entry.id), map.assets, map.terrain);
+      if (this.loaded !== map || map.generation !== host.generation()) { npc.dispose(); throw new Error('The map changed while the object was loading'); }
+      npc.ragdoll = options.ragdoll ?? true;
+      try { await npc.setAnimation(options.animation ?? {}); } catch (error) { npc.dispose(); throw error; }
+      blueprint = { parts: [], boxes: [], picture: npc.bounds.clone(), body: npc.bounds.clone(), mass: 70, movable: false, npc };
+    } else blueprint = await this.blueprint(entry, host, map);
+    if (this.loaded !== map || map.generation !== host.generation()) { blueprint.npc?.dispose(); throw new Error('The map changed while the object was loading'); }
     const placed = new Placed(this.nextId++, entry, blueprint, map, owner, options, this, host.parkedCars);
     this.placed.add(placed);
     host.scene.add(placed.object3d);
@@ -332,6 +382,25 @@ export class WorldMods {
   forget(object: Placed) {
     this.placed.delete(object);
     if (this.attachedObject === object) this.gizmoDetach();
+  }
+
+  async animations(item: WorldCatalogItem | string) {
+    const { map } = this.require();
+    const key = typeof item === 'string' ? item : item.key, match = /^humans\.rpk:0x([0-9a-f]+)$/i.exec(key);
+    if (!match) return [];
+    return npcAnimations(await loadCharacterCatalog(map.assets), Number.parseInt(match[1], 16));
+  }
+
+  /** One frame (from the viewer): NPCs play their animations and fall when cars hit them. */
+  update(now: number) {
+    if (!this.host) return;
+    let cars: RigidBody3D[] | undefined;
+    for (const object of this.placed) {
+      const npc = object.npcBody;
+      if (!npc) continue;
+      cars ??= this.host.vehicles();
+      npc.update(now, cars, this.host.timeScale());
+    }
   }
 
   objects(owner?: string) { return [...this.placed].filter(object => owner === undefined || object.owner === owner); }
@@ -495,6 +564,7 @@ export class WorldMods {
       map: () => world.loaded ? { pack: world.loaded.pack } : undefined,
       onMap: listener => world.onMap(listener),
       catalog: () => world.catalog(),
+      animations: item => world.animations(item),
       spawn: (item, options) => world.spawn(item, options, owner),
       objects: () => world.objects(owner),
       groundHeight: (x, z, fromY) => world.groundHeight(x, z, fromY),
@@ -513,6 +583,9 @@ class Placed implements WorldObject {
   /** A group holding the object's model; for a car, the car's own model, which its physics moves. */
   readonly object3d: THREE.Object3D;
   private car?: ParkedCar;
+  /** @internal the NPC's person, stepped by WorldMods.update */
+  readonly npcBody?: WorldNpc;
+  readonly npc?: WorldNpcControls;
   physics: boolean;
   collision: boolean;
   removed = false;
@@ -529,6 +602,19 @@ class Placed implements WorldObject {
       this.car = parkedCars.add(blueprint.car, map.terrain, map.collision, start, this.physics);
       this.object3d = this.car.group;
       this.car.onMove = () => this.world.syncGizmo(this);
+    } else if (blueprint.npc) {
+      const npc = blueprint.npc, world2 = world;
+      this.npcBody = npc;
+      this.object3d = npc.root;
+      this.npc = {
+        animation: () => npc.animation(),
+        setAnimation: state => npc.setAnimation(state),
+        animations: () => world2.animations(item),
+        get ragdoll() { return npc.ragdoll; },
+        setRagdoll: enabled => { npc.ragdoll = enabled; if (!enabled) npc.reset(); },
+        get fallen() { return npc.fallen; },
+        standUp: () => npc.reset(),
+      };
     } else this.object3d = new THREE.Group();
     this.object3d.name = `World ${item.kind} ${item.name} #${id}`;
     this.object3d.matrixAutoUpdate = false;
@@ -580,6 +666,7 @@ class Placed implements WorldObject {
   private commit() {
     for (const remove of this.removers.splice(0)) remove();
     this.propOrigin = undefined;
+    if (this.npcBody) { if (this.object3d.visible) this.npcBody.reset(); return; }
     if (this.car) {
       // A whole car: put its body where the picture is; physics decides when it moves.
       this.car.setEnabled(this.object3d.visible && !this.removed);
@@ -609,6 +696,7 @@ class Placed implements WorldObject {
     this.removed = true;
     for (const remove of this.removers.splice(0)) remove();
     this.car?.dispose();
+    this.npcBody?.dispose();
     this.object3d.removeFromParent();
     this.world.forget(this);
   }

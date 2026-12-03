@@ -184,8 +184,9 @@ export default async ({ world }) => {
 |---|---|
 | `world.map()` | the loaded map (`{ pack }`), or `undefined` |
 | `world.onMap(listener)` | called after every map load, and at once if a map is loaded |
-| `await world.catalog()` | everything that can be placed: `{ key, kind, pack, id, name, category }`. Objects come from `objects.rpk` by its folders (constructs, lamp, obstacles, tree, wall…), cars from every pack in `cars/traffic`, `cars/racers`, `cars/fake_racers` and `cars/misc` |
-| `await world.spawn(item or key, options?)` | places one thing. Options: `position` (metres), `rotation` (degrees: pitch, yaw, roll), `physics`, `collision` (objects; default true), `onGround` |
+| `await world.catalog()` | everything that can be placed: `{ key, kind, pack, id, name, category }`. Objects come from `objects.rpk` by its folders (constructs, lamp, obstacles, tree, wall…), cars from every pack in `cars/traffic`, `cars/racers`, `cars/fake_racers` and `cars/misc`, people (`kind: 'npc'`) from the models in `humans.rpk` |
+| `await world.animations(item or key)` | for a person: the `humans.rpk` animations whose skeleton fits it, `{ id, name, own }`, its own family first |
+| `await world.spawn(item or key, options?)` | places one thing. Options: `position` (metres), `rotation` (degrees: pitch, yaw, roll), `physics`, `collision` (objects; default true), `onGround`; for people `animation` (see below) and `ragdoll` (falls when a car hits it; default true) |
 | `world.objects()` | what this mod placed and is still in the world |
 | `world.groundHeight(x, z)` | ground height, or `undefined` off the map |
 | `world.raycast(clientX, clientY)` | what is under a screen point: `{ point, normal, distance, object? }`, where `object` is a placed thing |
@@ -201,7 +202,15 @@ Objects: physics means what map props such as cones and bins do. The object slee
 
 Cars are whole cars with traffic physics: a body on four sprung wheels that dents where it is hit. A placed car stands asleep and costs nothing. When the player (or another placed car) hits it, it wakes, takes the impulse, rolls or tips, and falls asleep again once it stands still. `physics: true` keeps a car simulated from the start instead. A parked car holds its handbrake, so a push slides it rather than rolling it away.
 
-The bundled `world-editor` mod is the full example: a catalogue with search, a tree of groups, numbers and handles, sleeping or physical cars, one layout per map, and import and export of layouts as JSON files.
+People are skinned characters from `humans.rpk`. The `animation` option and `object.npc.setAnimation(state)` take `{ id, speed, time, playing, loop }`: `id` is a `humans.rpk` animation (`null` stands in the rest pose), `speed` is 1 for the original speed, and `time` (seconds) with `playing: false` holds that frame, a fixed pose. Fields left out keep their value. `object.npc` also has `animation()` (the state plus `name`, `duration` and the current `time`), `animations()`, `ragdoll` and `setRagdoll(on)`, `fallen`, and `standUp()`. A car that hits a person knocks it over as a ragdoll, like the walking pedestrians; moving it in the editor stands it up again.
+
+```js
+const man = await world.spawn('humans.rpk:0x…', { position: [2, 0, -1455], onGround: true,
+  animation: { id: (await world.animations('humans.rpk:0x…'))[0]?.id ?? null, time: 0.8, playing: false } });
+await man.npc.setAnimation({ playing: true, speed: 0.5 });
+```
+
+The bundled `world-editor` mod is the full example: a catalogue with search, a tree of groups, numbers and handles, sleeping or physical cars, people with an animation, speed and held pose, one layout per map, and import and export of layouts as JSON files.
 
 ## Saved data
 
