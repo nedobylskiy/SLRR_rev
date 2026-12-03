@@ -426,6 +426,8 @@ export class Viewer {
       },'humans.rpk',id),
       vehicles:()=>{const bodies=this.parkedCars.bodies();if(this.trafficPeer)bodies.push(this.trafficPeer.body);for(const car of this.trafficCars)if(car.active)bodies.push(car.vehicle.body);return bodies;},
       timeScale:()=>this.scriptTimeScale?.()??1,
+      timeOfDay:()=>this.timeOfDay(),
+      previewTimeOfDay:seconds=>{this.timeOfDayPreview=seconds;},
       freeCamera:enabled=>{
         if(enabled){
           if(!this.worldEditRestore)this.worldEditRestore={inspection:this.inspection.enabled,resident:this.inspectResident};
@@ -602,6 +604,12 @@ export class Viewer {
   private scriptTimeScale?:()=>number;private ambientEffectsVolume?:()=>number;
   private mapAmbience?:MapAmbience;private ambientAudio?:AmbientAudio;
   private drivingTimeOfDay?: () => number;
+  /** A time of day an engine mod shows instead of the game clock (the world editor's preview); the game clock is not changed. */
+  private timeOfDayPreview?: number;
+  /** Seconds since midnight that the picture follows: a mod's preview, the driving game's clock, a Java scene's, or the map's sun. */
+  timeOfDay(): number {
+    return this.timeOfDayPreview ?? this.drivingTimeOfDay?.() ?? this.scriptTimeOfDay?.() ?? ((this.lighting?.direction.y ?? 1) < 0.1 ? 0 : 12 * 3600);
+  }
   setJavaSceneCamera(reader?: () => JavaSceneCamera | null, timeOfDay?: () => number, timeScale?:()=>number, soundVolume?:()=>number) {
     if (this.scriptCameraId !== undefined && !this.stopDriving) this.controls.enabled = true;
     this.scriptCamera = reader; this.scriptCameraId = undefined; this.scriptCameraPose=undefined;
@@ -893,8 +901,7 @@ export class Viewer {
         binding.driver.update();
       }});
       this.profiler.measure('Traffic CPU',()=>this.updateTrafficTest(now));
-      const timeOfDay = this.drivingTimeOfDay?.() ?? this.scriptTimeOfDay?.()
-        ?? (this.lighting.direction.y < 0.1 ? 0 : 12 * 3600);
+      const timeOfDay = this.timeOfDay();
       const night = isNightTime(timeOfDay);
       this.lastNight=night;this.mapStream?.setNight(night);
       this.profiler.measure('Pedestrians CPU',()=>{
@@ -1615,7 +1622,7 @@ export class Viewer {
     }
     this.trafficAudio?.setHidden(document.hidden);
     if(document.hidden){this.trafficPrevious=undefined;return;}
-    const time=this.drivingTimeOfDay?.()??this.scriptTimeOfDay?.()??(this.lighting.direction.y<.1?0:12*3600);
+    const time=this.timeOfDay();
     const peer=this.trafficPeer;
     const bodies=cars.map(car=>car.vehicle.body);if(peer)bodies.push(peer.body);
     const backgroundDrivers=this.trafficAgents?.available,staleDrivers=backgroundDrivers&&this.trafficAgents!.stale;
@@ -1718,7 +1725,7 @@ export class Viewer {
       },source.terrain?(point)=>source.terrain!.height(point.x,point.z,point.y+1):undefined,{count:this.pedestrianCount,radius:this.pedestrianRadius},this.pedestrianOffscreen);
       if(revision!==this.pedestrianCrowdRevision||mapRevision!==this.mapRoadRevision){crowd.dispose();return;}
       this.pedestrianCrowd=crowd;crowd.configure(this.pedestrianCount,this.pedestrianRadius);
-      crowd.root.visible=!isNightTime(this.drivingTimeOfDay?.()??this.scriptTimeOfDay?.()??43200);this.scene.add(crowd.root);
+      crowd.root.visible=!isNightTime(this.timeOfDay());this.scene.add(crowd.root);
       this.pedestrianCrowdStatus=`${crowd.count} walking pedestrians · experimental zone routing / curved transitions / car avoidance / contact ragdoll. Toggle again to respawn nearby.`;
     }catch(error){if(revision===this.pedestrianCrowdRevision)this.pedestrianCrowdStatus=String(error);}
   }
@@ -2672,7 +2679,7 @@ export class Viewer {
         fakeRpm+=(850+speed*290/gear+Math.abs(input.throttle)*500-fakeRpm)*(1-Math.exp(-dt*5));
         voice.setActive(running);voice.update(car.body.position,fakeRpm,input.throttle);
       }
-      const lightMask=drivingLightMask(root.world.lightMask,!control.parked&&!!input.brake,car.suspension.mechanics?.gear===-1,running,this.drivingTimeOfDay?.()??this.scriptTimeOfDay?.()??((this.lighting?.direction.y??1)<.1?0:43200));
+      const lightMask=drivingLightMask(root.world.lightMask,!control.parked&&!!input.brake,car.suspension.mechanics?.gear===-1,running,this.timeOfDay());
       if(lightMask!==root.world.lightMask){root.world.lightMask=lightMask;this.syncWorldVisuals(root.world);}
       if(car.sleeping&&wasSleeping)return;
       wasSleeping=car.sleeping;
@@ -2977,7 +2984,7 @@ export class Viewer {
         const loose = [...crash.soft.values()].filter(part => !part.root && !part.part.parent);
         this.physicsWork = `Physics rate: ${crash.physicsFrequency} Hz · step ${(crash.physicsDt*1000).toFixed(3)} ms · ${crash.panelSolver==='ror'?'RoR beams / max 0.5 ms':'XPBD iterations '+XPBD_ITERATIONS}\nPhysics clock: ${crash.simulationTime.toFixed(3)} s / target ${crash.simulationTargetSeconds.toFixed(3)} s · pending ${(crash.simulationPendingSeconds*1000).toFixed(1)} ms · budget ${crash.maxPhysicsSteps} ticks\nPhysics ticks ${crash.timings.ticks} · active panel steps ${crash.timings.activePanels} · body refits ${crash.timings.surfaceUpdates}\nPhysics execution: ${this.vehiclePhysics.backend} · shared world ${this.vehiclePhysics.workMs.toFixed(1)} ms\nSoft-body solver: ${[...backends].join(' + ')} · sleeping debris ${loose.filter(part => part.activity.resting).length}/${loose.length}`;
       }
-      const timeOfDay = java?.timeOfDay?.() ?? (this.lighting.direction.y < 0.1 ? 0 : 12 * 3600);
+      const timeOfDay = this.timeOfDay();
       root.world.lightMask = drivingLightMask(root.world.lightMask, input.brake,
         crash instanceof Vehicle3D && crash.suspension.mechanics?.gear === -1,
         crash instanceof Vehicle3D && !!crash.suspension.mechanics?.running,

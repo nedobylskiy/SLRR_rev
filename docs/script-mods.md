@@ -194,6 +194,7 @@ export default async ({ world }) => {
 | `world.setEditing(on)` | edit mode: a free orbit camera (left drag turns, right drag pans, wheel zooms) and the gizmo. The game keeps running and the map streams around the free camera. Returns the element that takes the mouse |
 | `world.onClick(listener)` | a click (not a drag) in edit mode, with the `raycast` result |
 | `world.focus(point, distance?)` | points the edit camera at a spot |
+| `world.timeOfDay()`, `world.previewTimeOfDay(seconds)` | the time of day the picture shows (seconds since midnight), and another one to look at: night variants of buildings, street lamps, car lights and pedestrians follow it. The game clock does not change; `undefined` goes back to it |
 | `world.gizmo` | move and turn handles: `attach(object)`, `detach()`, `setMode('translate' or 'rotate')`, `setSpace('world' or 'local')`, `setSnap(metres, degrees)`, `onChange((object, done) => …)` |
 
 A placed object has `pose()`, `setPose({ position, rotation }, live?)`, `setPhysics(on)`, `setCollision(on)`, `setVisible(on)`, `settle()` (drop onto the ground), `bounds()`, `localBounds()`, `remove()`, and the flags `physics`, `asleep`, `collision`, `visible`, `removed`. `setPose(…, true)` moves only the picture, for dragging; collision follows on the next call without it.
@@ -210,7 +211,7 @@ const man = await world.spawn('humans.rpk:0x…', { position: [2, 0, -1455], onG
 await man.npc.setAnimation({ playing: true, speed: 0.5 });
 ```
 
-The bundled `world-editor` mod is the full example: a catalogue with search, a tree of groups, numbers and handles, sleeping or physical cars, people with an animation, speed and held pose, one layout per map, and import and export of layouts as JSON files.
+The bundled `world-editor` mod is the full example: a catalogue with search, a tree of groups, numbers and handles, sleeping or physical cars, people with an animation, speed and held pose, a time-of-day preview, one layout per map, and import and export of layouts as JSON files.
 
 ## Saved data
 

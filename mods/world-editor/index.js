@@ -145,6 +145,29 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
   snapBox.title = 'Snap the handles to the steps in the mod settings';
   const modes = el('div', 'we-row-buttons'); modes.append(moveMode, turnMode, spaceButton, snapBox);
 
+  // Time of day: a preview of the picture only (night buildings, lamps, car lights); the game clock stays.
+  const clockSlider = document.createElement('input'); clockSlider.type = 'range'; clockSlider.className = 'we-wide';
+  clockSlider.min = '0'; clockSlider.max = '1440'; clockSlider.step = '5';
+  clockSlider.title = 'See the world at another time of day. Only the picture changes: the game clock stays, and closing the editor goes back to it.';
+  const clockLabel = el('span', 'we-clock');
+  const clockReset = button('Game clock', '', () => setClock(undefined), 'Back to the game clock');
+  const clockRow = el('div', 'we-row-buttons'); clockRow.append(el('span', 'we-label', 'Time'), clockSlider, clockLabel, clockReset);
+  let previewing = false;
+  function showClock() {
+    const minutes = Math.round(world.timeOfDay() / 60) % 1440, hour = Math.floor(minutes / 60);
+    if (document.activeElement !== clockSlider) clockSlider.value = String(minutes);
+    const night = hour < 6 || hour >= 18;
+    clockLabel.textContent = `${String(hour).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')} ${night ? '☾' : '☀'}`;
+    clockLabel.title = night ? 'Night: lit windows, street lamps and car lights; no pedestrians' : 'Day';
+    clockReset.disabled = !previewing;
+  }
+  function setClock(minutes) {
+    previewing = minutes !== undefined;
+    world.previewTimeOfDay(previewing ? minutes * 60 : undefined);
+    showClock();
+  }
+  clockSlider.oninput = () => setClock(Number(clockSlider.value));
+
   const tree = el('div', 'we-tree');
   const inspector = el('div', 'we-inspector');
   const statusLine = el('div', 'we-status');
@@ -153,7 +176,7 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
   footer.append(button('Import…', '', () => fileInput.click(), 'Load a layout file into this map'),
     button('Export', '', () => exportLayout(), 'Save this map\'s layout as a file'),
     button('Clear all', 'we-danger', () => clearAll(), 'Delete every placed object of this map'), fileInput);
-  panel.append(title, actions, modes, tree, inspector, statusLine, footer);
+  panel.append(title, actions, modes, clockRow, tree, inspector, statusLine, footer);
   root.append(panel);
 
   let mode = 'translate', space = 'world';
@@ -182,10 +205,12 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
         surface.addEventListener('keydown', shortcut);
       }
       applySnap(); setMode(mode); setSpace(space);
+      showClock();
       select(selectedId);
     } else {
       armed = undefined; closeCatalog();
       world.setEditing(false);
+      if (previewing) setClock(undefined);
     }
     refresh();
   }
@@ -706,6 +731,7 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
   setInterval(() => {
     if (!open) return;
     if (npcTime && npcTime.object.npc.animation().playing) npcTime.show();
+    if (open && !previewing) showClock();
     const states = objectNodes().map(node => { const object = objects.get(node.id); return object?.npc ? (object.npc.fallen ? 'f' : 'n') : object?.asleep ? 1 : 0; }).join('');
     if (states === carStates) return;
     carStates = states;
@@ -795,6 +821,7 @@ const CSS = `
 .world-editor .we-count{color:#7d909c}
 .world-editor .we-tag{margin-left:6px;font-size:10px;padding:0 4px;border-radius:3px;background:#3b2f12;color:#ffc23d}
 .world-editor .we-time{width:64px}
+.world-editor .we-clock{min-width:52px;font-variant-numeric:tabular-nums}
 .world-editor input[type=range].we-wide{flex:1;min-width:80px}
 .world-editor .we-asleep{background:#1d2b36;color:#8fb7d4}
 .world-editor .we-drop-tail{min-height:18px}

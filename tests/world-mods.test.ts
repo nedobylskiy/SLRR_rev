@@ -35,7 +35,7 @@ test('placed cars are whole cars: asleep where put, woken by a hit, asleep again
     loadModel: async () => { throw new Error('no models in this test'); },
     loadCar: async () => { carLoads++; return { group: car, bounds, mass: 1200, wheels: wheels as never }; },
     parkedCars, freeCamera: () => undefined,
-    loadCharacter: async () => { throw new Error('no people'); }, vehicles: () => [], timeScale: () => 1,
+    loadCharacter: async () => { throw new Error('no people'); }, vehicles: () => [], timeScale: () => 1, timeOfDay: () => 43200, previewTimeOfDay: () => undefined,
   };
   const world = new WorldMods(); world.attach(host);
   const maps: string[] = [];
@@ -89,7 +89,7 @@ test('placed objects get CFG collision boxes that follow every move', async () =
   const host: WorldHost = { scene, container: {} as HTMLElement, camera: () => new THREE.PerspectiveCamera(), generation: () => 1,
     loadModel: async () => new THREE.Group().add(new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1))) as THREE.Group,
     loadCar: async () => { throw new Error('no cars'); }, parkedCars: new ParkedCars(), freeCamera: () => undefined,
-    loadCharacter: async () => { throw new Error('no people'); }, vehicles: () => [], timeScale: () => 1 };
+    loadCharacter: async () => { throw new Error('no people'); }, vehicles: () => [], timeScale: () => 1, timeOfDay: () => 43200, previewTimeOfDay: () => undefined };
   const cfg = 'render 0x10 0 0 0 0 0 0\nbody 0 0 0 0 0 0 0 box 0.5 1 0.5\n';
   const data = new Uint8Array([...new TextEncoder().encode('ICFG\0\0\0\0object\0'), ...new TextEncoder().encode(cfg)]);
   const assets = { resource: async () => ({ packPath: 'objects.rpk', entry: { type: 8, data } }) } as unknown as Assets;
@@ -162,4 +162,24 @@ test('an NPC lists the animations that fit its skeleton (its own first), plays o
   await npc.setAnimation({ id: null });
   assert.equal(calls.at(-1), 'rest', 'no animation: the rest pose');
   assert.equal(npc.animation().duration, 0);
+});
+
+test('a mod previews another time of day without touching the game clock; a new start goes back to it', () => {
+  let preview: number | undefined;
+  const host = { scene: new THREE.Scene(), container: {} as HTMLElement, camera: () => new THREE.PerspectiveCamera(), generation: () => 1,
+    loadModel: async () => new THREE.Group(), loadCar: async () => { throw new Error('no cars'); }, parkedCars: new ParkedCars(), freeCamera: () => undefined,
+    loadCharacter: async () => { throw new Error('no people'); }, vehicles: () => [], timeScale: () => 1,
+    timeOfDay: () => preview ?? 10 * 3600, previewTimeOfDay: (seconds: number | undefined) => { preview = seconds; } } as unknown as WorldHost;
+  const world = new WorldMods(); world.attach(host);
+  const editor = world.forMod('world-editor');
+  assert.equal(editor.timeOfDay(), 36000);
+  editor.previewTimeOfDay(25 * 3600);
+  assert.equal(editor.timeOfDay(), 3600, 'wraps past midnight');
+  editor.previewTimeOfDay(-3600);
+  assert.equal(editor.timeOfDay(), 23 * 3600);
+  editor.previewTimeOfDay(undefined);
+  assert.equal(editor.timeOfDay(), 36000, 'undefined: the game clock again');
+  editor.previewTimeOfDay(22 * 3600);
+  world.reset();
+  assert.equal(preview, undefined, 'a new game start drops the preview');
 });

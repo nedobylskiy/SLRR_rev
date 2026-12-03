@@ -145,6 +145,14 @@ export interface ModWorld {
   /** Point the edit camera at a spot. */
   focus(point: THREE.Vector3 | [number, number, number], distance?: number): void;
   readonly gizmo: WorldGizmo;
+  /** The time of day the picture shows, seconds since midnight (a preview if one is set, else the game clock). */
+  timeOfDay(): number;
+  /**
+   * Show another time of day (seconds since midnight) to see how the world looks then: night variants
+   * of buildings, street lamps, car lights, pedestrians. Only the picture follows; the game clock (and
+   * a career's day) does not change. `undefined` goes back to the game clock.
+   */
+  previewTimeOfDay(seconds: number | undefined): void;
 }
 
 /** What the viewer gives the world: its scene and the means to load models and switch cameras. */
@@ -166,6 +174,10 @@ export interface WorldHost {
   vehicles(): RigidBody3D[];
   /** Game speed (0 while paused). */
   timeScale(): number;
+  /** Seconds since midnight the picture follows. */
+  timeOfDay(): number;
+  /** Show this time of day instead of the game clock; undefined goes back to it. */
+  previewTimeOfDay(seconds: number | undefined): void;
   /** Free camera on or off; returns its controls and the element that takes the mouse. */
   freeCamera(enabled: boolean): { camera: THREE.PerspectiveCamera; surface: HTMLElement; controls: { target: THREE.Vector3; enabled: boolean; update(): void } } | undefined;
 }
@@ -297,6 +309,7 @@ export class WorldMods {
   /** A new game start: the mods that subscribed are about to run again. */
   reset() {
     this.setEditing(false);
+    this.host?.previewTimeOfDay(undefined);
     for (const object of [...this.placed]) object.remove();
     this.mapListeners.clear(); this.clickListeners.clear(); this.changeListeners.clear();
   }
@@ -575,6 +588,8 @@ export class WorldMods {
       onClick: listener => world.onClick(listener),
       focus: (point, distance) => world.focus(point, distance),
       gizmo: world.gizmo,
+      timeOfDay: () => world.host?.timeOfDay() ?? 12 * 3600,
+      previewTimeOfDay: seconds => world.host?.previewTimeOfDay(seconds === undefined || !Number.isFinite(seconds) ? undefined : ((seconds % 86400) + 86400) % 86400),
     };
   }
 }
