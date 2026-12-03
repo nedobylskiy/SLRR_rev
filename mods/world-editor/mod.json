@@ -1,0 +1,16 @@
+{
+  "name": "World editor",
+  "description": "Place the game's objects and cars in the map by hand: a searchable catalogue, move and turn with handles or numbers, groups in a tree, sleeping or physical cars, layouts saved per map with import and export.",
+  "author": "SLRR_rev",
+  "version": "1.0.0",
+  "gameVersion": "2.2.1",
+  "main": "index.js",
+  "settings": [
+    { "key": "button", "type": "select", "label": "Editor button", "description": "Where the button that opens the editor sits", "options": [
+      { "value": "top", "label": "Top centre" }, { "value": "top-left", "label": "Top left" }, { "value": "bottom-left", "label": "Bottom left" },
+      { "value": "bottom-right", "label": "Bottom right" }, { "value": "hidden", "label": "Hidden" } ], "default": "top" },
+    { "key": "snapMove", "type": "number", "label": "Move snap (m)", "description": "Step of the move handles while snapping is on", "min": 0.05, "max": 10, "step": 0.05, "default": 0.5 },
+    { "key": "snapTurn", "type": "number", "label": "Turn snap (°)", "description": "Step of the turn handles while snapping is on", "min": 1, "max": 90, "step": 1, "default": 15 },
+    { "key": "show", "type": "boolean", "label": "Show placed objects", "description": "Off hides every placed object (and its collision) without deleting the layout", "default": true }
+  ]
+}

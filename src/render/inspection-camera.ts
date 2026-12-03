@@ -7,8 +7,9 @@ export class InspectionCamera {
   readonly helpers=new Group();
   private helper:CameraHelper;
   private ring:LineLoop;
-  private controls:OrbitControls;
-  private surface:HTMLDivElement;
+  /** Public for engine mods' edit mode (src/render/world-mods.ts), which puts its gizmo on the same surface. */
+  readonly controls:OrbitControls;
+  readonly surface:HTMLDivElement;
   enabled=false;
   replay=false;
   constructor(container:HTMLElement,private primary:PerspectiveCamera) {

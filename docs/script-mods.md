@@ -87,7 +87,9 @@ The mod function receives:
 | `jvm` | the `SlrrJvm` instance (`invokeAsync`, `constructAsync`, `get`, `set`, …) |
 | `jv(type, value)`, `nil()` | build Java values |
 | `settings` | this mod's settings: `get`, `set`, `values`, `onChange`, `define` ([Settings](#settings)) |
-| `osd` | text, panels, images and buttons over the game ([Drawing over the game](#drawing-over-the-game)) |
+| `osd` | text, panels, images and buttons over the game, and an element for UI of your own ([Drawing over the game](#drawing-over-the-game)) |
+| `world` | place the game's objects and cars in the map, move them, edit mode with a gizmo ([The world](#the-world)) |
+| `storage` | data the mod keeps between sessions ([Saved data](#saved-data)) |
 | `render` | textures, materials, shaders and per-frame code of the renderer ([render-mods.md](render-mods.md)) |
 | `three` | the game's three.js, for building materials and textures |
 | `path(file)` | a path inside this mod's folder: `path('water.png')` in `mods/water/` is `mods/water/water.png` |
@@ -157,11 +159,51 @@ export default ({ osd, settings, path }) => {
 | `osd.text(text, x, y, style?)` | text; `\n` starts a new line |
 | `osd.rect(x, y, width, height, style?)` | a filled panel, or an image with `style.image` |
 | `osd.button(label, x, y, width, height, onClick, style?)` | a clickable button; its click does not reach the game |
+| `osd.element()` | an element over the whole game view for UI of your own: panels, dialogs, forms. The mouse passes through it except over your elements, and keys typed into it do not reach the game |
 | `osd.clear()`, `osd.hide()`, `osd.show()` | all items of this mod |
 
 Every call returns an item with `setText`, `setPosition(x, y, width?, height?)`, `setStyle(style)`, `show`, `hide`, `visible` and `remove`. `style` holds `color` (text colour, or the fill of a panel or button), `textColor` (text of a button), `size` (text height as a share of the screen height, 0.03 by default), `align`, `opacity`, `depth` (0 to 100, higher on top) and `image` (a file of the mod).
 
 The bundled `fps-meter` mod is a complete example. It ships switched off.
+
+## The world
+
+`world` puts the game's own map objects and cars into the loaded map. Placed things live in the engine: Java does not see them. They are drawn like map objects and block cars like them. When another map loads they go away, so a mod that keeps a layout places it again in `onMap`.
+
+```js
+export default async ({ world }) => {
+  world.onMap(async map => {
+    const bin = await world.spawn('objects.rpk:0x175', { position: [0, 0, -1460], onGround: true });
+    const taxi = await world.spawn('cars/traffic/taxi.rpk:0x6', { position: [4, 0, -1460], rotation: [0, 90, 0], onGround: true });
+    taxi.setPhysics(true); // pushed by hits instead of a solid obstacle
+  });
+};
+```
+
+| Call | Does |
+|---|---|
+| `world.map()` | the loaded map (`{ pack }`), or `undefined` |
+| `world.onMap(listener)` | called after every map load, and at once if a map is loaded |
+| `await world.catalog()` | everything that can be placed: `{ key, kind, pack, id, name, category }`. Objects come from `objects.rpk` by its folders (constructs, lamp, obstacles, tree, wall…), cars from every pack in `cars/traffic`, `cars/racers`, `cars/fake_racers` and `cars/misc` |
+| `await world.spawn(item or key, options?)` | places one thing. Options: `position` (metres), `rotation` (degrees: pitch, yaw, roll), `physics`, `collision` (default true), `onGround` |
+| `world.objects()` | what this mod placed and is still in the world |
+| `world.groundHeight(x, z)` | ground height, or `undefined` off the map |
+| `world.raycast(clientX, clientY)` | what is under a screen point: `{ point, normal, distance, object? }`, where `object` is a placed thing |
+| `world.viewTarget()` | the ground point the camera looks at |
+| `world.setEditing(on)` | edit mode: a free orbit camera (left drag turns, right drag pans, wheel zooms) and the gizmo. The game keeps running and the map streams around the free camera. Returns the element that takes the mouse |
+| `world.onClick(listener)` | a click (not a drag) in edit mode, with the `raycast` result |
+| `world.focus(point, distance?)` | points the edit camera at a spot |
+| `world.gizmo` | move and turn handles: `attach(object)`, `detach()`, `setMode('translate' or 'rotate')`, `setSpace('world' or 'local')`, `setSnap(metres, degrees)`, `onChange((object, done) => …)` |
+
+A placed object has `pose()`, `setPose({ position, rotation }, live?)`, `setPhysics(on)`, `setCollision(on)`, `setVisible(on)`, `settle()` (drop onto the ground), `bounds()`, `localBounds()`, `remove()`, and the flags `physics`, `collision`, `visible`, `removed`. `setPose(…, true)` moves only the picture, for dragging; collision follows on the next call without it.
+
+Physics means what map props such as cones and bins do: the object sleeps without cost until a car touches it, then becomes a rigid body that is pushed, falls and settles. Objects take it from their CFG (a body with mass); cars default to sleeping, a solid box of their size. A physical car is pushed as one body: its wheels do not roll.
+
+The bundled `world-editor` mod is the full example: a catalogue with search, a tree of groups, numbers and handles, sleeping or physical cars, one layout per map, and import and export of layouts as JSON files.
+
+## Saved data
+
+`storage.get(key)`, `storage.set(key, value)`, `storage.remove(key)` and `storage.keys()` keep any JSON value between sessions, per player like settings (in the browser's storage, under `slrr-mod-data:<mod>:<key>`). Large data belongs in a file the player exports.
 
 ## Hook targets
 

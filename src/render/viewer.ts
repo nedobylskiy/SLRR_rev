@@ -1,5 +1,6 @@
 import type {PaintStroke} from '../engine/paint-stroke';
 import { renderMods } from './render-mods';
+import { worldMods } from './world-mods';
 import { advancePartFlap } from '../engine/part-flap';
 import {paintTargets} from './paint-targets';
 import {hasPaintSurface,isPaintSurface,paintSurfaceGeometry} from './paint-surface';
@@ -390,6 +391,49 @@ export class Viewer {
   private updateCutoff(){this.mapDistanceCutoff.enabled.value=this.geometryCutoff&&!(this.inspection.enabled&&this.inspectResident)?1:0;}
   setGeometryCutoffEnabled(enabled:boolean){this.geometryCutoff=enabled;this.mapStream?.setGeometryCutoff(enabled);this.updateCutoff();}
   setGraphicsDiagnosticsEnabled(enabled:boolean){this.graphicsDiagnostics.enabled=enabled;this.profiler.setDetailedGpu(enabled);}
+  private worldModels=new WeakMap<Assets,Map<string,Promise<THREE.Group>>>();
+  private worldEditRestore?:{inspection:boolean;resident:boolean};
+  /** What engine mods' world (src/render/world-mods.ts) needs from the viewer. */
+  private worldModsHost():import('./world-mods').WorldHost{
+    return {
+      scene:this.scene,container:this.container,
+      camera:()=>this.inspection.enabled?this.inspection.camera:this.camera,
+      generation:()=>this.generation,
+      loadModel:(assets,pack,id)=>{
+        let cache=this.worldModels.get(assets);if(!cache){cache=new Map();this.worldModels.set(assets,cache);}
+        const key=`${normalizePath(pack)}:${id}`;let pending=cache.get(key);
+        if(!pending){
+          const generation=this.generation;
+          pending=(async()=>{
+            const model=await assets.modelForResource(pack,id),parsed=await parseScxAsync(await assets.read(model.path)),group=new THREE.Group();
+            // Not tied to one map: a placed object outlives the generation it was first loaded in.
+            const warnings=await this.append(parsed,assets,model.textures,group,generation,true,()=>true,undefined,undefined,false,THREE.DoubleSide);
+            if(!group.children.length)throw Error(warnings[0]??`Model ${pack}:0x${id.toString(16)} is empty`);
+            for(const part of group.children)if(part instanceof THREE.Mesh){part.geometry.scale(.01,.01,.01);part.castShadow=true;part.userData.staticMapCaster=false;}
+            return group;
+          })();
+          cache.set(key,pending);pending.catch(()=>cache!.delete(key));
+        }
+        return pending;
+      },
+      loadCar:async(assets,pack,id)=>{const template=await this.trafficTemplate(assets,{pack,id,weight:1});return {group:template.group,bounds:template.bounds,mass:template.mass};},
+      freeCamera:enabled=>{
+        if(enabled){
+          if(!this.worldEditRestore)this.worldEditRestore={inspection:this.inspection.enabled,resident:this.inspectResident};
+          const forward=this.camera.getWorldDirection(new THREE.Vector3()),target=this.camera.position.clone().addScaledVector(forward,12);
+          this.setInspectResidentEnabled(true);this.setInspectionCameraEnabled(true);
+          this.inspection.helpers.visible=false;this.inspection.controls.target.copy(target);this.inspection.controls.update();
+          // Java may hide the mouse on the viewport while driving (java-mouse.ts); the editor needs it.
+          this.inspection.surface.classList.add('world-editing');
+          return {camera:this.inspection.camera,surface:this.inspection.surface,controls:this.inspection.controls};
+        }
+        const restore=this.worldEditRestore;this.worldEditRestore=undefined;
+        this.inspection.surface.classList.remove('world-editing');
+        if(restore){this.setInspectionCameraEnabled(restore.inspection);this.setInspectResidentEnabled(restore.resident);}
+        return undefined;
+      },
+    };
+  }
   setInspectionCameraEnabled(enabled:boolean){this.inspectionManualOverride=true;this.inspection.replay=false;this.inspection.setEnabled(enabled,this.controls.target);if(enabled){this.inspection.camera.far=this.normalCameraFar;this.inspection.camera.updateProjectionMatrix();}this.mapStream?.setInspectResident(enabled&&this.inspectResident);this.updateCutoff();}
   setInspectResidentEnabled(enabled:boolean){this.inspectResident=enabled;this.mapStream?.setInspectResident(this.inspection.enabled&&enabled);this.updateCutoff();}
   resetInspectionCamera(){this.inspection.reset(this.controls.target);this.inspection.camera.far=this.normalCameraFar;this.inspection.camera.updateProjectionMatrix();}
@@ -767,6 +811,7 @@ export class Viewer {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.inspection=new InspectionCamera(container,this.camera);this.scene.add(this.inspection.helpers);
+    worldMods.attach(this.worldModsHost());
     this.scene.add(this.ambientLight);
     this.sunLight.position.set(3, 5, 4); this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
@@ -913,7 +958,7 @@ export class Viewer {
           this.camera.position,this.lighting.direction,(this.mapStream?.shadowRevision??0)+(this.mapStream?.revision??0),now)));
         this.profiler.measure('Reflections CPU', () => this.graphicsDiagnostics.pass('Reflections',()=>this.vehicleReflections.update(this.renderer, this.scene,
           this.camera.position, [...this.proxies.values()], now)));
-      } finally {this.inspection.helpers.visible=this.inspection.enabled;if(this.mapRoadDebug)this.mapRoadDebug.root.visible=true;}
+      } finally {this.inspection.helpers.visible=this.inspection.enabled&&!this.worldEditRestore;if(this.mapRoadDebug)this.mapRoadDebug.root.visible=true;}
       for (const { group, offset } of this.javaSkyDomeNodes.values())
         group.position.copy(renderCamera.position).add(offset);
       if(this.sunFlare)this.sunFlare.position.copy(renderCamera.position).addScaledVector(this.lighting.direction,500);
@@ -979,6 +1024,7 @@ export class Viewer {
     this.javaRenderTemplates.clear();
     this.stopDriving?.(); this.carryVehicleRenders(); for(const part of this.suspensionSkins.keys())this.releaseSuspensionSkin(part); this.proxies.clear(); this.collisionMeshes.clear(); this.alphaModes.clear();
     this.mapAmbience?.dispose();this.mapAmbience=undefined;this.ambientAudio=undefined;
+    worldMods.mapCleared();
     this.mapProps?.dispose();this.mapProps=undefined;this.previousPropFrame=undefined;
     this.mapStream?.dispose(); this.mapStream = undefined;
     this.mapDebug?.dispose(); this.mapDebug = undefined;
@@ -2156,6 +2202,7 @@ export class Viewer {
     const collision = new MapCollision(), terrain = new MapTerrain(collision);
     if (generation !== this.generation) return { loaded: 0, total: ids.length, triangles: 0, objects: 0, warnings, terrain, collision };
     this.mapAmbience?.dispose();this.ambientAudio=new AmbientAudio(assets,()=>this.ambientEffectsVolume?.()??1);this.mapAmbience=new MapAmbience(this.ambientAudio);this.ambientAudio.activate();
+    worldMods.mapCleared();
     this.mapProps?.dispose();this.mapProps=new MapProps(collision,terrain);this.previousPropFrame=undefined;
     this.mapStream?.dispose(); this.mapStreamFocus = undefined;
     this.rayOcclusion.reset();this.gpuOcclusion.reset();
@@ -2376,6 +2423,7 @@ export class Viewer {
       if(this.mapRoadSource){this.mapRoadSource.terrain=terrain;this.mapRoadSource.collision=collision;}
       if(this.trafficTestEnabled)void this.restartTrafficTest();
       if(this.walkingPedestriansEnabled)void this.showWalkingPedestrians(true);
+      worldMods.mapReady({pack:packPath,assets,terrain,collision,props:this.mapProps,generation});
     }
     return { loaded, total: ids.length, triangles, objects, warnings, terrain, collision };
   }

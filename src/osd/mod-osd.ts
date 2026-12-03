@@ -37,6 +37,11 @@ export interface ModOsd {
   text(value: string, x: number, y: number, style?: ModOsdStyle): ModOsdItem;
   rect(x: number, y: number, width: number, height: number, style?: ModOsdStyle): ModOsdItem;
   button(label: string, x: number, y: number, width: number, height: number, onClick: () => void, style?: ModOsdStyle): ModOsdItem;
+  /**
+   * A free-form element over the whole game view for UI of your own (panels, dialogs, forms). It lets
+   * the mouse through except where your elements are, and keeps keys typed into it from the game.
+   */
+  element(): HTMLElement;
   /** Remove every item of this mod. */
   clear(): void;
   /** Hide or show all items of this mod at once. */
@@ -50,6 +55,7 @@ export class ModOsdHost {
   private stage?: HTMLElement;
   private observer?: ResizeObserver;
   private groups = new Set<HTMLElement>();
+  private free = new Set<HTMLElement>();
   private urls = new Set<string>();
 
   constructor(private readFile: (path: string) => Promise<Uint8Array> = async path => { throw new Error(`No file reader for ${path}`); }) {}
@@ -65,6 +71,7 @@ export class ModOsdHost {
       this.observer.observe(this.root);
     }
     viewport.append(this.root);
+    for (const element of this.free) if (!element.parentElement) this.root.append(element);
     this.resize();
   }
 
@@ -74,6 +81,8 @@ export class ModOsdHost {
   clear() {
     for (const group of this.groups) group.remove();
     this.groups.clear();
+    for (const element of this.free) element.remove();
+    this.free.clear();
     for (const url of this.urls) URL.revokeObjectURL(url);
     this.urls.clear();
   }
@@ -156,6 +165,17 @@ export class ModOsdHost {
         // Keep the click from steering the game camera or reaching the Java OSD under it.
         node.addEventListener('pointerdown', event => event.stopPropagation());
         return item(node, x, y, width, height, style, 'box');
+      },
+      element: () => {
+        let element = [...this.free].find(node => node.dataset.mod === name);
+        if (element) return element;
+        element = document.createElement('div'); element.className = 'mod-ui-root'; element.dataset.mod = name;
+        // The game listens on the page: keep typing, clicks and wheel in a mod's form away from it.
+        for (const type of ['keydown', 'keyup', 'keypress', 'pointerdown', 'wheel', 'contextmenu'])
+          element.addEventListener(type, event => { if (event.target !== element) event.stopPropagation(); });
+        this.free.add(element);
+        this.root?.append(element);
+        return element;
       },
       clear: () => { group.replaceChildren(); },
       show: () => { group.hidden = false; },
