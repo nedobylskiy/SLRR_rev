@@ -194,6 +194,7 @@ export default async ({ world }) => {
 | `world.setEditing(on)` | edit mode: a free orbit camera (left drag turns, right drag pans, wheel zooms) and the gizmo. The game keeps running and the map streams around the free camera. Returns the element that takes the mouse |
 | `world.onClick(listener)` | a click (not a drag) in edit mode, with the `raycast` result |
 | `world.focus(point, distance?)` | points the edit camera at a spot |
+| `world.cameraPose()`, `world.setCameraPose(pose)`, `world.lockCamera(on)` | the edit camera: `{ position, target, fov }` (metres, degrees). Locked, the mouse no longer turns it, for a camera a mod drives (a recorded path) |
 | `world.timeOfDay()`, `world.previewTimeOfDay(seconds)` | the time of day the picture shows (seconds since midnight), and another one to look at: night variants of buildings, street lamps, car lights and pedestrians follow it. The game clock does not change; `undefined` goes back to it |
 | `world.gizmo` | move and turn handles: `attach(object)`, `detach()`, `setMode('translate' or 'rotate')`, `setSpace('world' or 'local')`, `setSnap(metres, degrees)`, `onChange((object, done) => …)` |
 
@@ -203,6 +204,8 @@ Objects: physics means what map props such as cones and bins do. The object slee
 
 Cars are whole cars with traffic physics: a body on four sprung wheels that dents where it is hit. A placed car stands asleep and costs nothing. When the player (or another placed car) hits it, it wakes, takes the impulse, rolls or tips, and falls asleep again once it stands still. `physics: true` keeps a car simulated from the start instead. A parked car holds its handbrake, so a push slides it rather than rolling it away.
 
+A placed car has `object.car`: `drive({ throttle, steer, brake })` takes the wheel (throttle -1 … 1, negative reverses; steer -1 left … 1 right; brake 0 … 1) and `drive(null)` lets go, after which it parks where it stops. `state()` is one sample of a recording: `{ frame, wheels }`, the body's 4×4 matrix and each wheel's spin, steer and spring. `replay(state)` shows such a sample without physics, and `replay(null)` hands the car back to physics, asleep where it is.
+
 People are skinned characters from `humans.rpk`. The `animation` option and `object.npc.setAnimation(state)` take `{ id, speed, time, playing, loop }`: `id` is a `humans.rpk` animation (`null` stands in the rest pose), `speed` is 1 for the original speed, and `time` (seconds) with `playing: false` holds that frame, a fixed pose. Fields left out keep their value. `object.npc` also has `animation()` (the state plus `name`, `duration` and the current `time`), `animations()`, `ragdoll` and `setRagdoll(on)`, `fallen`, and `standUp()`. A car that hits a person knocks it over as a ragdoll, like the walking pedestrians; moving it in the editor stands it up again.
 
 ```js
@@ -211,7 +214,7 @@ const man = await world.spawn('humans.rpk:0x…', { position: [2, 0, -1455], onG
 await man.npc.setAnimation({ playing: true, speed: 0.5 });
 ```
 
-The bundled `world-editor` mod is the full example: a catalogue with search, a tree of groups, numbers and handles, sleeping or physical cars, people with an animation, speed and held pose, a time-of-day preview, one layout per map, and import and export of layouts as JSON files.
+The bundled `world-editor` mod is the full example: a catalogue with search, a tree of groups, numbers and handles, sleeping or physical cars, people with an animation, speed and held pose, a time-of-day preview, a Cinematic timeline (people walking between keys, cars driven and recorded, a camera path, a preview without the editor), one layout per map, and import and export of layouts as JSON files.
 
 ## Saved data
 

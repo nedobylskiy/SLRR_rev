@@ -16,6 +16,17 @@ export interface ParkedCarPeer {
 /** What a car is built from: the traffic template (model with named wheel mounts, body box, mass, wheels). */
 export interface ParkedCarTemplate { group: THREE.Group; bounds: THREE.Box3; mass: number; wheels: readonly CfgWheel[] }
 
+/** What a driver does with a placed car: throttle -1 (reverse) … 1, steer -1 (left) … 1, brake 0 … 1. */
+export interface ParkedCarInput { throttle: number; steer: number; brake?: number }
+
+/** Everything that shows where a car is and how its wheels stand: enough to play a recorded drive back. */
+export interface ParkedCarState {
+  /** Body frame (column-major 4×4, like THREE.Matrix4.elements). */
+  frame: number[];
+  /** Per wheel: spin (radians), steer (radians), spring length (metres). */
+  wheels: [number, number, number][];
+}
+
 /** A whole car standing in the world: traffic physics (body, four sprung wheels, crush), no driver. */
 export interface ParkedCar {
   /** The car's model; its matrix is the body frame. */
@@ -29,12 +40,21 @@ export interface ParkedCar {
   setAwake(awake: boolean, keepAwake?: boolean): void;
   /** Off: no physics, no contacts (a hidden car). */
   setEnabled(enabled: boolean): void;
+  /** Drive it (keeps it awake); undefined lets go, and it parks with the handbrake where it stops. */
+  drive(input: ParkedCarInput | undefined): void;
+  readonly driving: boolean;
+  /** Where it is and how its wheels stand, for recording. */
+  state(): ParkedCarState;
+  /** Show a recorded state without physics (a replay); undefined hands the car back to physics, asleep where it is. */
+  replay(state: ParkedCarState | undefined): void;
+  readonly replaying: boolean;
   /** Called whenever physics moved the car. */
   onMove?: (frame: THREE.Matrix4) => void;
   dispose(): void;
 }
 
 const STEP = 1 / 120;
+const clamp = (value: number, min: number, max: number) => Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : 0;
 /** A parked car holds its handbrake: pushed, it slides and tips rather than rolling away. */
 const PARKED = { throttle: 0, steer: 0, brake: true, brakeAxis: 0.6 };
 
@@ -46,6 +66,8 @@ interface Entry extends ParkedCar {
   keepAwake: boolean;
   quiet: number;
   sleeping: boolean;
+  input?: ParkedCarInput;
+  replayed: boolean;
 }
 
 /** Placed cars of engine mods (src/render/world-mods.ts). The viewer steps them and feeds the player's contacts. */
@@ -66,8 +88,28 @@ export class ParkedCars {
     const cars = this.cars;
     const entry: Entry = {
       group, body: vehicle.body, vehicle, damage: new TrafficDamageView(group, vehicle.crush), wheels,
-      enabled: true, keepAwake: awake, quiet: 0, sleeping: !awake,
+      enabled: true, keepAwake: awake, quiet: 0, sleeping: !awake, replayed: false,
       get asleep() { return entry.sleeping; },
+      get driving() { return !!entry.input; },
+      get replaying() { return entry.replayed; },
+      drive: input => {
+        entry.input = input && { throttle: clamp(input.throttle, -1, 1), steer: clamp(input.steer, -1, 1), brake: clamp(input.brake ?? 0, 0, 1) };
+        if (entry.input) { entry.replayed = false; entry.sleeping = false; entry.quiet = 0; }
+      },
+      state: () => ({ frame: [...vehicle.body.matrix().elements], wheels: vehicle.wheels.map(wheel => [wheel.spin, wheel.steer, wheel.length]) }),
+      replay: state => {
+        if (!state) { if (entry.replayed) { entry.replayed = false; entry.sleeping = !entry.keepAwake; entry.quiet = 0; } return; }
+        entry.replayed = true; entry.input = undefined; entry.sleeping = true;
+        vehicle.body.setFrame(new THREE.Matrix4().fromArray(state.frame));
+        vehicle.body.velocity.setScalar(0); vehicle.body.momentum.setScalar(0); vehicle.body.omega.setScalar(0);
+        state.wheels.forEach(([spin, steer, length], i) => {
+          const wheel = vehicle.wheels[i];
+          if (!wheel) return;
+          wheel.spin = spin; wheel.steer = steer; wheel.length = length;
+          wheel.center.copy(wheel.mount).add(new THREE.Vector3(0, -length, 0));
+        });
+        this.publish(entry, false);
+      },
       setFrame: next => {
         vehicle.body.setFrame(next);
         vehicle.body.velocity.setScalar(0); vehicle.body.momentum.setScalar(0); vehicle.body.omega.setScalar(0);
@@ -94,7 +136,7 @@ export class ParkedCars {
    */
   contacts(peer: ParkedCarPeer | undefined) {
     if (!peer) return;
-    for (const car of this.cars) if (car.enabled) this.collide(peer.body, car, peer);
+    for (const car of this.cars) if (car.enabled && !car.replayed) this.collide(peer.body, car, peer);
   }
 
   private collide(other: RigidBody3D, car: Entry, peer?: ParkedCarPeer, otherCar?: Entry) {
@@ -113,18 +155,18 @@ export class ParkedCars {
   }
 
   update(dt: number) {
-    const awake = [...this.cars].filter(car => car.enabled && !car.sleeping);
+    const awake = [...this.cars].filter(car => car.enabled && !car.sleeping && !car.replayed);
     if (!awake.length) { this.accumulator = 0; return; }
     this.accumulator = Math.min(0.1, this.accumulator + Math.max(0, dt));
     while (this.accumulator >= STEP) {
       this.accumulator -= STEP;
-      for (const car of awake) car.vehicle.step(STEP, PARKED);
+      for (const car of awake) car.vehicle.step(STEP, car.input ? { throttle: car.input.throttle, steer: car.input.steer, brake: (car.input.brake ?? 0) > 0.2, brakeAxis: car.input.brake ?? 0 } : PARKED);
       // Placed cars push each other (and wake the one they hit).
-      for (const car of awake) for (const other of this.cars) if (other !== car && other.enabled && (other.sleeping || awake.indexOf(other) > awake.indexOf(car))) this.collide(car.body, other, undefined, car);
+      for (const car of awake) for (const other of this.cars) if (other !== car && other.enabled && !other.replayed && (other.sleeping || awake.indexOf(other) > awake.indexOf(car))) this.collide(car.body, other, undefined, car);
       for (const car of awake) {
         const still = car.body.velocity.lengthSq() < 0.02 && car.body.omega.lengthSq() < 0.02;
         car.quiet = still ? car.quiet + STEP : 0;
-        if (!car.keepAwake && car.quiet > 1.5) { car.sleeping = true; car.body.velocity.setScalar(0); car.body.momentum.setScalar(0); car.body.omega.setScalar(0); }
+        if (!car.keepAwake && !car.input && car.quiet > 1.5) { car.sleeping = true; car.body.velocity.setScalar(0); car.body.momentum.setScalar(0); car.body.omega.setScalar(0); }
       }
     }
     for (const car of awake) this.publish(car, true);

@@ -12,6 +12,8 @@ import type { ParkedCar, ParkedCars, ParkedCarTemplate } from './parked-cars';
 import type { RigidBody3D } from '../engine/rigid-body-3d';
 import { loadCharacterCatalog } from './character-catalog';
 import type { SkinnedCharacter } from './skinned-character';
+import type { ParkedCarInput, ParkedCarState } from './parked-cars';
+export type { ParkedCarInput as WorldCarInput, ParkedCarState as WorldCarState } from './parked-cars';
 import { npcAnimations, WorldNpc, type NpcAnimationInfo, type NpcAnimationState } from './world-npc';
 export type { NpcAnimationInfo, NpcAnimationState } from './world-npc';
 
@@ -69,6 +71,21 @@ export interface WorldNpcControls {
   standUp(): void;
 }
 
+/** The car-only part of a placed car: drive it, record it, play a recording back. */
+export interface WorldCarControls {
+  /** Drive it: throttle -1 … 1 (negative reverses), steer -1 (left) … 1, brake 0 … 1. `null` lets go. */
+  drive(input: ParkedCarInput | null): void;
+  readonly driving: boolean;
+  /** Body frame and wheels (spin, steer, spring) now: one sample of a recording. */
+  state(): ParkedCarState;
+  /** Show a recorded state without physics; `null` hands the car back to physics, asleep where it is. */
+  replay(state: ParkedCarState | null): void;
+  readonly replaying: boolean;
+}
+
+/** The edit camera: where it is, what it looks at, and its vertical field of view (degrees). */
+export interface WorldCameraPose { position: [number, number, number]; target: [number, number, number]; fov: number }
+
 export interface WorldObject {
   readonly id: number;
   readonly item: WorldCatalogItem;
@@ -96,6 +113,8 @@ export interface WorldObject {
   localBounds(): THREE.Box3;
   /** Set for NPCs: animation and ragdoll. */
   readonly npc?: WorldNpcControls;
+  /** Set for cars: driving, recording and replay. */
+  readonly car?: WorldCarControls;
   remove(): void;
 }
 
@@ -145,6 +164,12 @@ export interface ModWorld {
   /** Point the edit camera at a spot. */
   focus(point: THREE.Vector3 | [number, number, number], distance?: number): void;
   readonly gizmo: WorldGizmo;
+  /** The edit camera now, or undefined outside edit mode. */
+  cameraPose(): WorldCameraPose | undefined;
+  /** Put the edit camera somewhere (fields left out stay). */
+  setCameraPose(pose: Partial<WorldCameraPose>): void;
+  /** Locked, the mouse no longer turns the edit camera (while a mod drives it, a camera replay say). */
+  lockCamera(locked: boolean): void;
   /** The time of day the picture shows, seconds since midnight (a preview if one is set, else the game clock). */
   timeOfDay(): number;
   /**
@@ -529,6 +554,26 @@ export class WorldMods {
     state.controls.update();
   }
 
+  cameraPose(): WorldCameraPose | undefined {
+    const state = this.editState;
+    if (!state) return undefined;
+    const round = (v: THREE.Vector3) => [v.x, v.y, v.z] as [number, number, number];
+    return { position: round(state.camera.position), target: round(state.controls.target), fov: state.camera.fov };
+  }
+
+  setCameraPose(pose: Partial<WorldCameraPose>) {
+    const state = this.editState;
+    if (!state) return;
+    const finite = (v?: number[]) => v && v.length === 3 && v.every(Number.isFinite);
+    if (finite(pose.position)) state.camera.position.set(...pose.position!);
+    if (finite(pose.target)) state.controls.target.set(...pose.target!);
+    if (pose.fov !== undefined && Number.isFinite(pose.fov)) { state.camera.fov = Math.max(5, Math.min(120, pose.fov)); state.camera.updateProjectionMatrix(); }
+    state.camera.lookAt(state.controls.target);
+    if (state.controls.enabled) state.controls.update();
+  }
+
+  lockCamera(locked: boolean) { if (this.editState) this.editState.controls.enabled = !locked; }
+
   onClick(listener: (hit: WorldHit | undefined, event: PointerEvent) => void) { this.clickListeners.add(listener); return () => { this.clickListeners.delete(listener); }; }
   onMap(listener: (map: WorldMapInfo) => void) {
     this.mapListeners.add(listener);
@@ -588,6 +633,9 @@ export class WorldMods {
       onClick: listener => world.onClick(listener),
       focus: (point, distance) => world.focus(point, distance),
       gizmo: world.gizmo,
+      cameraPose: () => world.cameraPose(),
+      setCameraPose: pose => world.setCameraPose(pose),
+      lockCamera: locked => world.lockCamera(locked),
       timeOfDay: () => world.host?.timeOfDay() ?? 12 * 3600,
       previewTimeOfDay: seconds => world.host?.previewTimeOfDay(seconds === undefined || !Number.isFinite(seconds) ? undefined : ((seconds % 86400) + 86400) % 86400),
     };
@@ -597,10 +645,11 @@ export class WorldMods {
 class Placed implements WorldObject {
   /** A group holding the object's model; for a car, the car's own model, which its physics moves. */
   readonly object3d: THREE.Object3D;
-  private car?: ParkedCar;
+  private parked?: ParkedCar;
   /** @internal the NPC's person, stepped by WorldMods.update */
   readonly npcBody?: WorldNpc;
   readonly npc?: WorldNpcControls;
+  readonly car?: WorldCarControls;
   physics: boolean;
   collision: boolean;
   removed = false;
@@ -614,9 +663,17 @@ class Placed implements WorldObject {
     this.collision = options.collision ?? true;
     const start = poseToMatrix({ position: options.position ?? [0, 0, 0], rotation: options.rotation ?? [0, 0, 0] });
     if (blueprint.car) {
-      this.car = parkedCars.add(blueprint.car, map.terrain, map.collision, start, this.physics);
-      this.object3d = this.car.group;
-      this.car.onMove = () => this.world.syncGizmo(this);
+      this.parked = parkedCars.add(blueprint.car, map.terrain, map.collision, start, this.physics);
+      this.object3d = this.parked.group;
+      this.parked.onMove = () => this.world.syncGizmo(this);
+      const parked = this.parked;
+      this.car = {
+        drive: input => parked.drive(input ?? undefined),
+        get driving() { return parked.driving; },
+        state: () => parked.state(),
+        replay: state => parked.replay(state ?? undefined),
+        get replaying() { return parked.replaying; },
+      };
     } else if (blueprint.npc) {
       const npc = blueprint.npc, world2 = world;
       this.npcBody = npc;
@@ -645,7 +702,7 @@ class Placed implements WorldObject {
   }
 
   get visible() { return this.object3d.visible; }
-  get asleep() { return !!this.car?.asleep; }
+  get asleep() { return !!this.parked?.asleep; }
 
   pose(): WorldPose { return matrixToPose(this.object3d.matrix); }
 
@@ -655,7 +712,7 @@ class Placed implements WorldObject {
     this.object3d.matrix.copy(poseToMatrix(pose));
     this.object3d.matrixWorldNeedsUpdate = true;
     // A car follows even while dragging, or its physics would put it back.
-    if (!live) this.commit(); else this.car?.setFrame(this.object3d.matrix.clone());
+    if (!live) this.commit(); else this.parked?.setFrame(this.object3d.matrix.clone());
     this.world.syncGizmo(this);
   }
 
@@ -682,11 +739,11 @@ class Placed implements WorldObject {
     for (const remove of this.removers.splice(0)) remove();
     this.propOrigin = undefined;
     if (this.npcBody) { if (this.object3d.visible) this.npcBody.reset(); return; }
-    if (this.car) {
+    if (this.parked) {
       // A whole car: put its body where the picture is; physics decides when it moves.
-      this.car.setEnabled(this.object3d.visible && !this.removed);
-      this.car.setFrame(this.object3d.matrix.clone());
-      this.car.setAwake(this.physics, this.physics);
+      this.parked.setEnabled(this.object3d.visible && !this.removed);
+      this.parked.setFrame(this.object3d.matrix.clone());
+      this.parked.setAwake(this.physics, this.physics);
       return;
     }
     if (this.removed || !this.object3d.visible) return;
@@ -710,7 +767,7 @@ class Placed implements WorldObject {
     if (this.removed) return;
     this.removed = true;
     for (const remove of this.removers.splice(0)) remove();
-    this.car?.dispose();
+    this.parked?.dispose();
     this.npcBody?.dispose();
     this.object3d.removeFromParent();
     this.world.forget(this);

@@ -183,3 +183,32 @@ test('a mod previews another time of day without touching the game clock; a new 
   world.reset();
   assert.equal(preview, undefined, 'a new game start drops the preview');
 });
+
+test('a placed car can be driven, recorded and played back without physics', () => {
+  const flat = { sample: () => ({ height: 0, normal: new THREE.Vector3(0, 1, 0) }), height: () => 0, normal: () => new THREE.Vector3(0, 1, 0) } as unknown as MapTerrain;
+  const group = new THREE.Group();
+  const wheels = [[-0.8, -0.1, -1.3], [0.8, -0.1, -1.3], [-0.8, -0.1, 1.3], [0.8, -0.1, 1.3]].map(position => ({ position: position as [number, number, number], radius: 0.32 }));
+  const bounds = new THREE.Box3(new THREE.Vector3(-0.9, -0.15, -2.2), new THREE.Vector3(0.9, 0.8, 2.2));
+  const cars = new ParkedCars();
+  const car = cars.add({ group, bounds, mass: 1200, wheels: wheels as never }, flat, undefined, new THREE.Matrix4().makeTranslation(0, 0.5, 0));
+  for (let i = 0; i < 120; i++) cars.update(1 / 60);
+  assert.equal(car.asleep, true);
+  const recording: ReturnType<typeof car.state>[] = [];
+  car.drive({ throttle: 1, steer: 0 });
+  for (let i = 0; i < 180; i++) { cars.update(1 / 60); recording.push(car.state()); }
+  const end = new THREE.Vector3().setFromMatrixPosition(car.body.matrix());
+  assert.ok(end.z < -3, `throttle drives it forward (z ${end.z.toFixed(2)})`);
+  assert.ok(Math.abs(recording.at(-1)!.wheels[0][0]) > 1, 'the wheels turn');
+  car.drive(undefined);
+  for (let i = 0; i < 600 && !car.asleep; i++) cars.update(1 / 60);
+  assert.equal(car.asleep, true, 'let go, it brakes and parks');
+  car.replay(recording[60]);
+  assert.equal(car.replaying, true);
+  const at = new THREE.Vector3().setFromMatrixPosition(car.body.matrix());
+  assert.ok(at.distanceTo(new THREE.Vector3().setFromMatrixPosition(new THREE.Matrix4().fromArray(recording[60].frame))) < 1e-9, 'replay puts it on the recorded frame');
+  for (let i = 0; i < 60; i++) cars.update(1 / 60);
+  assert.ok(new THREE.Vector3().setFromMatrixPosition(car.body.matrix()).distanceTo(at) < 1e-9, 'and physics leaves it there');
+  assert.equal(group.children.length, 0);
+  car.replay(undefined);
+  assert.equal(car.replaying, false);
+});

@@ -10,6 +10,7 @@
 //         "position": [x, y, z], "rotation": [pitch, yaw, roll], "physics": false, "collision": true, "visible": true } ] }
 // Position is in metres, rotation in degrees. `item` is a key of world.catalog(). `physics` on an object
 // lets hits move it; on a car it keeps the car awake from the start instead of asleep until something hits it.
+// The Cinematic timeline adds `track` to people and cars, and `camera` and `cinematic` to the layout (see createCinematic).
 
 const FORMAT = 'slrr-world-layout';
 const VERSION = 1;
@@ -66,7 +67,8 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
         out.push({ type: 'object', id: newId(), name: name || raw.item, item: raw.item, position: vector(raw.position, [0, 0, 0]), rotation: vector(raw.rotation, [0, 0, 0]),
           physics: raw.physics === true, collision: raw.collision !== false, visible: raw.visible !== false,
           ...(raw.animation && typeof raw.animation === 'object' ? { animation: cleanAnimation(raw.animation) } : {}),
-          ...(raw.ragdoll === false ? { ragdoll: false } : {}) });
+          ...(raw.ragdoll === false ? { ragdoll: false } : {}),
+          ...(cleanTrack(raw.track) ? { track: cleanTrack(raw.track) } : {}) });
       } else problems.push(`unknown entry ${JSON.stringify(raw).slice(0, 60)}`);
     }
     return out;
@@ -92,11 +94,12 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
 
   const loadLayout = async pack => {
     const run = ++loadRun;
+    cinematic.reset();
     for (const id of [...objects.keys()]) unplace(id);
     mapPack = pack; selectedId = undefined; armed = undefined;
     const saved = storage.get(`layout:${pack}`);
     const problems = [];
-    layout = { nodes: saved && Array.isArray(saved.nodes) ? sanitize(saved.nodes, problems) : [] };
+    layout = { nodes: saved && Array.isArray(saved.nodes) ? sanitize(saved.nodes, problems) : [], camera: cleanCamera(saved?.camera), cinematic: { duration: cleanDuration(saved?.cinematic?.duration) } };
     // sanitize() gives fresh ids; keep them stable from now on.
     save();
     refresh();
@@ -105,6 +108,7 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
     await Promise.all(nodes.map(node => place(node)));
     if (run !== loadRun) return;
     status(errors.size ? `${errors.size} object(s) could not be placed` : nodes.length ? `Placed ${nodes.length} object(s)` : '', errors.size > 0);
+    cinematic.reapply();
     refresh();
   };
 
@@ -136,7 +140,8 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
   const groupButton = button('+ Group', '', () => addGroup(), 'New group in the tree');
   const duplicateButton = button('Duplicate', '', () => duplicate(), 'Copy the selected object (Ctrl+D)');
   const deleteButton = button('Delete', 'we-danger', () => removeSelected(), 'Delete the selection (Del)');
-  const actions = el('div', 'we-row-buttons'); actions.append(addButton, groupButton, duplicateButton, deleteButton);
+  const cinematicButton = button('🎬 Cinematic', '', () => cinematic.setOpen(!cinematic.open), 'Timeline for demo videos: people walk between keys, cars are driven and recorded, a camera flies its path');
+  const actions = el('div', 'we-row-buttons'); actions.append(addButton, groupButton, duplicateButton, deleteButton, cinematicButton);
 
   const moveMode = button('Move', 'we-seg', () => setMode('translate'), 'Move handles (W)');
   const turnMode = button('Turn', 'we-seg', () => setMode('rotate'), 'Turn handles (E)');
@@ -179,6 +184,16 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
   panel.append(title, actions, modes, clockRow, tree, inspector, statusLine, footer);
   root.append(panel);
 
+  let chrome = true;   // the editor's panels and selection box (hidden during a cinematic preview)
+  const cinematic = createCinematic({
+    world, three, render, root,
+    layout: () => layout, objects, objectNodes: () => objectNodes(), selected: () => selected(),
+    select: id => select(id), save: () => save(), status: (text, bad) => status(text, bad),
+    onOpen: next => cinematicButton.classList.toggle('on', next),
+    setChrome: show => { chrome = show; panel.hidden = !show || !open; toggle.hidden = !show; if (show) select(selectedId); else world.gizmo.detach(); },
+    gizmo: playing => { if (playing) world.gizmo.detach(); else select(selectedId); },
+  });
+
   let mode = 'translate', space = 'world';
   const setMode = next => { mode = next; world.gizmo.setMode(next); moveMode.classList.toggle('on', next === 'translate'); turnMode.classList.toggle('on', next === 'rotate'); };
   const setSpace = next => { space = next; world.gizmo.setSpace(next); spaceButton.textContent = next === 'world' ? 'World axes' : 'Object axes'; };
@@ -209,6 +224,7 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
       select(selectedId);
     } else {
       armed = undefined; closeCatalog();
+      cinematic.setOpen(false);
       world.setEditing(false);
       if (previewing) setClock(undefined);
     }
@@ -493,6 +509,9 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
     const object = objects.get(node.id);
     const pose = object ? object.pose() : node;
     const copy = { ...node, id: newId(), position: [pose.position[0] + 1, pose.position[1], pose.position[2] + 1], rotation: [...pose.rotation] };
+    // A person's walk comes along, a metre aside; a car's recorded drive does not (two cars on one path).
+    delete copy.track;
+    if (node.track?.keys) copy.track = { keys: node.track.keys.map(key => ({ ...key, position: [key.position[0] + 1, key.position[1], key.position[2] + 1] })) };
     const at = locate(node.id);
     at.list.splice(at.index + 1, 0, copy);
     save(); refresh();
@@ -649,7 +668,8 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
   function exportLayout() {
     if (!mapPack) return;
     // Write the poses objects have now (a pushed physics object keeps its authored pose).
-    const data = { format: FORMAT, version: VERSION, map: mapPack, exported: new Date().toISOString(), nodes: strip(layout.nodes) };
+    const data = { format: FORMAT, version: VERSION, map: mapPack, exported: new Date().toISOString(), nodes: strip(layout.nodes),
+      ...(layout.camera?.keys?.length ? { camera: layout.camera } : {}), ...(layout.cinematic ? { cinematic: layout.cinematic } : {}) };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
@@ -661,7 +681,7 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
   const strip = nodes => nodes.map(node => node.type === 'group'
     ? { type: 'group', name: node.name, open: node.open, visible: node.visible, children: strip(node.children) }
     : { type: 'object', name: node.name, item: node.item, position: node.position, rotation: node.rotation, physics: !!node.physics, collision: node.collision, visible: node.visible,
-      ...(node.animation ? { animation: node.animation } : {}), ...(node.ragdoll === false ? { ragdoll: false } : {}) });
+      ...(node.animation ? { animation: node.animation } : {}), ...(node.ragdoll === false ? { ragdoll: false } : {}), ...(node.track ? { track: node.track } : {}) });
 
   fileInput.onchange = async () => {
     const file = fileInput.files?.[0];
@@ -676,11 +696,13 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
     const apply = async replace => {
       if (replace) { for (const id of [...objects.keys()]) unplace(id); layout.nodes = []; selectedId = undefined; world.gizmo.detach(); }
       const group = { type: 'group', id: newId(), name: file.name.replace(/\.json$/i, ''), open: true, visible: true, children: nodes };
-      if (replace) layout.nodes = nodes; else layout.nodes.push(group);
+      if (replace) { layout.nodes = nodes; layout.camera = cleanCamera(data.camera); layout.cinematic = { duration: cleanDuration(data.cinematic?.duration) }; cinematic.reset(); }
+      else layout.nodes.push(group);
       save(); refresh();
       status(`Placing ${count} object(s)…`);
       await Promise.all(objectNodes(nodes).map(node => place(node)));
       status(errors.size ? `${errors.size} object(s) could not be placed` : `Imported ${count} object(s)`, errors.size > 0);
+      cinematic.reapply();
       refresh();
     };
     choose(`Import ${count} object(s) from ${file.name}?`, [
@@ -712,7 +734,7 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
   const box = new three.Box3(), helper = new three.Box3Helper(box, 0xffc23d), frame = new three.Group();
   frame.name = 'World editor selection'; frame.matrixAutoUpdate = false; frame.add(helper);
   render.onFrame(({ scene }) => {
-    const object = open && selected()?.type === 'object' ? objects.get(selectedId) : undefined;
+    const object = open && chrome && selected()?.type === 'object' ? objects.get(selectedId) : undefined;
     if (!object || object.removed || !object.visible) { frame.visible = false; return; }
     if (frame.parent !== scene) scene.add(frame);
     frame.matrix.copy(object.object3d.matrix); frame.matrixWorldNeedsUpdate = true;
@@ -747,9 +769,484 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
     duplicateButton.disabled = node?.type !== 'object';
     deleteButton.disabled = !node;
     if (node && !objects.has(node.id) && node.type === 'object') world.gizmo.detach();
+    cinematic.refresh();
   }
   refresh();
 };
+
+// ---- cinematic: a timeline for demo videos ----------------------------------------------------------------------------
+// Tracks live in the layout: a person's keys and a car's recorded take sit on its node (`track`), the camera's
+// keys on the layout (`camera`), the length on `cinematic.duration`. Time 0 is how the scene starts.
+//   person: track.keys = [{ t, position, rotation, animation: { id, speed, loop } }]  (walks straight between keys)
+//   car:    track.samples = [[t, x, y, z, qx, qy, qz, qw, (spin, steer, spring) per wheel], …]  (recorded while driven)
+//   camera: camera.keys = [{ t, position, target, fov }]  (a smooth path through the keys)
+const DRIVE_KEYS = new Set(['KeyW', 'KeyS', 'KeyA', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space']);
+const SAMPLE_RATE = 20, CAMERA_RATE = 10;
+
+function createCinematic(ctx) {
+  const { world, three, render } = ctx;
+  let time = 0, playing = false, mode;   // mode: undefined | 'drive' | 'camera' | 'preview'
+  let lookThrough = false, cameraSelected = false, selectedKey = -1, lastFrame, dirty = false;
+  let drive;                             // { node, object, samples, steer, last }
+  let cameraRecord;                      // { last }
+  const held = new Set();
+  const layout = () => { const l = ctx.layout(); l.cinematic ??= { duration: 20 }; l.camera ??= { keys: [] }; return l; };
+  const duration = () => layout().cinematic.duration;
+  const cameraKeys = () => layout().camera.keys;
+  const tracked = node => node.track && ((node.track.keys?.length ?? 0) + (node.track.samples?.length ?? 0)) > 0;
+
+  // ---- panel ----
+  const panel = el('div', 'we-cine'); panel.hidden = true;
+  const playButton = button('▶', 'we-primary', () => setPlaying(!playing), 'Play / pause (Space)');
+  const startButton = button('⏮', '', () => { setPlaying(false); seek(0); }, 'Back to the start');
+  const clock = el('span', 'we-clock we-cine-time');
+  const durationInput = document.createElement('input'); durationInput.type = 'number'; durationInput.className = 'we-input we-time'; durationInput.min = '1'; durationInput.max = '600'; durationInput.step = '1';
+  durationInput.title = 'Length of the scene (s)';
+  durationInput.onchange = () => { layout().cinematic.duration = Math.max(1, Math.min(600, Number(durationInput.value) || 20)); ctx.save(); renderLanes(); seek(Math.min(time, duration())); };
+  const lookBox = checkbox('Through the camera', false, value => { lookThrough = value; world.lockCamera(value && cameraKeys().length > 0 && !mode); seek(time); });
+  lookBox.title = 'See the scene through the camera track (the mouse no longer turns the view)';
+  const lookInput = lookBox.querySelector('input');
+  const previewButton = button('▶ Preview', '', () => startPreview(), 'Play the whole scene through the camera, without the editor (Esc stops)');
+  const head = el('div', 'we-row-buttons');
+  head.append(el('strong', '', 'Cinematic'), playButton, startButton, clock, el('span', 'we-label', 'Length'), durationInput, el('span', 'we-hint', 's'), lookBox, previewButton,
+    button('×', 'we-close', () => setOpen(false), 'Close the timeline (the scene goes back to its start)'));
+  const lanes = el('div', 'we-cine-lanes');
+  const context = el('div', 'we-cine-context');
+  panel.append(head, lanes, context);
+  const stopOverlay = button('■ Stop preview (Esc)', 'we-primary we-cine-stop', () => stopPreview());
+  stopOverlay.hidden = true;
+  ctx.root.append(panel, stopOverlay);
+
+  function setOpen(next) {
+    if (next === !panel.hidden) return;
+    if (!next) {
+      stopModes(); setPlaying(false); time = 0; apply(0);
+      // Hand cars back to physics, asleep where the scene starts.
+      for (const node of ctx.objectNodes()) ctx.objects.get(node.id)?.car?.replay(null);
+      lookThrough = false; lookInput.checked = false;
+      world.lockCamera(false);
+      helperGroup.visible = false;
+    }
+    panel.hidden = !next;
+    ctx.onOpen(next);
+    if (next) { durationInput.value = String(duration()); render_(); seek(time); }
+  }
+
+  // ---- time ----
+  function setPlaying(next) {
+    if (next && time >= duration() - 1e-3 && !mode) seek(0);
+    if (playing !== next) ctx.gizmo(next);
+    playing = next; lastFrame = undefined;
+    playButton.textContent = playing ? '❚❚' : '▶';
+  }
+  function seek(next) { time = Math.max(0, next); dirty = true; showTime(); }
+  function showTime() {
+    clock.textContent = `${time.toFixed(2)} s`;
+    const left = `${Math.min(100, time / duration() * 100)}%`;
+    for (const mark of lanes.querySelectorAll('.we-playhead')) mark.style.left = left;
+  }
+
+  render.onFrame(({ scene }) => {
+    if (helperGroup.parent !== scene) scene.add(helperGroup);
+    if (panel.hidden && mode !== 'preview') { helperGroup.visible = false; return; }
+    const now = performance.now(), dt = lastFrame === undefined ? 0 : Math.min(0.1, (now - lastFrame) / 1000);
+    lastFrame = now;
+    if (playing) {
+      time += dt;
+      if (time >= duration()) {
+        if (mode === 'drive' || mode === 'camera') { layout().cinematic.duration = Math.ceil(time + 5); durationInput.value = String(duration()); renderLanes(); }
+        else { time = duration(); if (mode === 'preview') stopPreview(); else setPlaying(false); }
+      }
+      showTime(); dirty = true;
+    }
+    if (mode === 'drive') stepDrive(dt);
+    if (mode === 'camera') stepCameraRecord();
+    if (dirty) { dirty = false; apply(time); }
+    updateHelper();
+  });
+
+  // ---- applying the tracks at a time ----
+  function apply(at) {
+    for (const node of ctx.objectNodes()) {
+      const object = ctx.objects.get(node.id);
+      if (!object || !node.track || object.removed || drive?.node === node) continue;
+      if (object.npc && node.track.keys?.length) applyPerson(node, object, at);
+      else if (object.car && node.track.samples?.length) object.car.replay(carState(node.track.samples, at));
+    }
+    if (lookThrough && cameraKeys().length && mode !== 'camera') world.setCameraPose(cameraAt(at));
+  }
+
+  function personAt(keys, at) {
+    let i = 0;
+    while (i + 1 < keys.length && keys[i + 1].t <= at) i++;
+    const a = keys[i], b = keys[i + 1];
+    let position = a.position, rotation = a.rotation;
+    if (b && at > a.t) {
+      const f = Math.min(1, (at - a.t) / Math.max(1e-3, b.t - a.t));
+      position = a.position.map((value, axis) => value + (b.position[axis] - value) * f);
+      const dx = b.position[0] - a.position[0], dz = b.position[2] - a.position[2];
+      if (Math.hypot(dx, dz) > 0.05) rotation = [0, Math.atan2(dx, dz) * 180 / Math.PI, 0];
+      const ground = world.groundHeight(position[0], position[2], position[1] + 1.5);
+      if (ground !== undefined && Math.abs(ground - position[1]) < 3) position = [position[0], ground, position[2]];
+    }
+    return { key: a, position, rotation, local: Math.max(0, at - a.t) };
+  }
+  function applyPerson(node, object, at) {
+    const { key, position, rotation, local } = personAt(node.track.keys, at);
+    object.setPose({ position, rotation }, true);
+    const animation = key.animation ?? { id: null };
+    if (animation.id === null || animation.id === undefined) { if (object.npc.animation().id !== null) void object.npc.setAnimation({ id: null }); return; }
+    let clipTime = local * (animation.speed ?? 1);
+    const current = object.npc.animation();
+    if (current.id === animation.id && current.duration > 0) clipTime = animation.loop === false ? Math.min(clipTime, current.duration) : clipTime % current.duration;
+    void object.npc.setAnimation({ id: animation.id, speed: animation.speed ?? 1, loop: animation.loop !== false, time: clipTime, playing: false });
+  }
+
+  const q1 = new three.Quaternion(), q2 = new three.Quaternion(), v = new three.Vector3(), one = new three.Vector3(1, 1, 1), m = new three.Matrix4();
+  function carState(samples, at) {
+    let lo = 0, hi = samples.length - 1;
+    if (at <= samples[0][0]) hi = 0; else if (at >= samples[hi][0]) lo = hi;
+    else while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (samples[mid][0] <= at) lo = mid; else hi = mid; }
+    const a = samples[lo], b = samples[hi], f = hi === lo ? 0 : (at - a[0]) / (b[0] - a[0]);
+    const mix = k => a[k] + (b[k] - a[k]) * f;
+    v.set(mix(1), mix(2), mix(3));
+    q1.set(a[4], a[5], a[6], a[7]); q2.set(b[4], b[5], b[6], b[7]); q1.slerp(q2, f);
+    const wheels = [];
+    for (let k = 8; k + 2 < a.length; k += 3) wheels.push([mix(k), mix(k + 1), mix(k + 2)]);
+    return { frame: [...m.compose(v, q1, one).elements], wheels };
+  }
+  function sampleOf(state, at) {
+    m.fromArray(state.frame).decompose(v, q1, new three.Vector3());
+    const r = (n, d = 1000) => Math.round(n * d) / d;
+    return [r(at), r(v.x), r(v.y), r(v.z), r(q1.x, 1e5), r(q1.y, 1e5), r(q1.z, 1e5), r(q1.w, 1e5), ...state.wheels.flatMap(([spin, steer, spring]) => [r(spin), r(steer), r(spring)])];
+  }
+
+  function cameraAt(at) {
+    const keys = cameraKeys();
+    if (keys.length === 1 || at <= keys[0].t) return keys[0];
+    let i = 0;
+    while (i + 1 < keys.length && keys[i + 1].t <= at) i++;
+    const b = keys[i + 1];
+    if (!b) return keys[i];
+    const a = keys[i], p0 = keys[Math.max(0, i - 1)], p3 = keys[Math.min(keys.length - 1, i + 2)];
+    const f = (at - a.t) / Math.max(1e-3, b.t - a.t);
+    const spline = field => [0, 1, 2].map(axis => {
+      const x0 = p0[field][axis], x1 = a[field][axis], x2 = b[field][axis], x3 = p3[field][axis];
+      return 0.5 * (2 * x1 + (-x0 + x2) * f + (2 * x0 - 5 * x1 + 4 * x2 - x3) * f * f + (-x0 + 3 * x1 - 3 * x2 + x3) * f * f * f);
+    });
+    return { position: spline('position'), target: spline('target'), fov: a.fov + (b.fov - a.fov) * f };
+  }
+
+  // ---- the camera in the scene: a small frustum on its track, and its path ----
+  const helperCamera = new three.PerspectiveCamera(50, 16 / 9, 0.4, 2.5);
+  const helperGroup = new three.Group(); helperGroup.name = 'World editor cinematic camera';
+  const cameraHelper = new three.CameraHelper(helperCamera);
+  const pathLine = new three.Line(new three.BufferGeometry(), new three.LineBasicMaterial({ color: 0xff7ad9 }));
+  helperGroup.add(helperCamera, cameraHelper, pathLine); helperGroup.visible = false;
+  let pathKeys = '';
+  function updateHelper() {
+    const keys = cameraKeys();
+    const show = !panel.hidden && mode !== 'preview' && keys.length > 0 && !(lookThrough && mode !== 'camera');
+    helperGroup.visible = show;
+    if (!show) return;
+    const pose = cameraAt(time);
+    helperCamera.position.set(...pose.position); helperCamera.fov = pose.fov; helperCamera.updateProjectionMatrix();
+    helperCamera.lookAt(new three.Vector3(...pose.target)); helperCamera.updateMatrixWorld(true);
+    cameraHelper.update();
+    const signature = JSON.stringify(keys.map(k => [k.t, k.position]));
+    if (signature !== pathKeys) {
+      pathKeys = signature;
+      const points = [], end = keys.at(-1).t, start = keys[0].t;
+      for (let s = start; s <= end + 1e-6; s += Math.max(0.05, (end - start) / 400)) points.push(new three.Vector3(...cameraAt(s).position));
+      if (points.length < 2) points.push(new three.Vector3(...keys[0].position), new three.Vector3(...keys[0].position));
+      pathLine.geometry.dispose(); pathLine.geometry = new three.BufferGeometry().setFromPoints(points);
+    }
+  }
+
+  // ---- keys: Space plays; while driving the game does not see the driving keys ----
+  window.addEventListener('keydown', onKey, true);
+  window.addEventListener('keyup', onKey, true);
+  function onKey(event) {
+    if (!mode) {
+      if (event.type === 'keydown' && event.code === 'Space' && !panel.hidden && !/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(event.target.tagName)) { setPlaying(!playing); event.preventDefault(); event.stopImmediatePropagation(); }
+      return;
+    }
+    if (event.code === 'Escape') { if (event.type === 'keydown') { if (mode === 'preview') stopPreview(); else stopModes(); } event.preventDefault(); event.stopImmediatePropagation(); return; }
+    if (mode !== 'drive' || !DRIVE_KEYS.has(event.code)) return;
+    if (event.type === 'keydown') held.add(event.code); else held.delete(event.code);
+    event.preventDefault(); event.stopImmediatePropagation();
+  }
+
+  // ---- driving a car and recording it ----
+  function startDrive(node) {
+    const object = ctx.objects.get(node.id);
+    if (!object?.car) return;
+    stopModes();
+    node.track ??= {};
+    // Punch in: what was recorded before now stays, the rest is driven again.
+    const kept = (node.track.samples ?? []).filter(sample => sample[0] < time);
+    if (kept.length) object.car.replay(carState(kept, time));
+    object.car.replay(null);
+    drive = { node, object, samples: kept, steer: 0, last: -1 };
+    mode = 'drive'; held.clear();
+    world.lockCamera(true);
+    document.activeElement?.blur?.();
+    setPlaying(true); render_();
+    ctx.status('Driving: W/S or ↑/↓ throttle and reverse, A/D or ←/→ steer, Space brakes, Esc stops');
+  }
+  function stepDrive(dt) {
+    const { object } = drive;
+    if (object.removed) { stopModes(); return; }
+    const key = (...codes) => codes.some(code => held.has(code));
+    const steerTarget = (key('KeyD', 'ArrowRight') ? 1 : 0) - (key('KeyA', 'ArrowLeft') ? 1 : 0);
+    drive.steer += (steerTarget - drive.steer) * Math.min(1, dt * 5);
+    const throttle = (key('KeyW', 'ArrowUp') ? 1 : 0) - (key('KeyS', 'ArrowDown') ? 1 : 0);
+    object.car.drive({ throttle, steer: drive.steer, brake: key('Space') ? 1 : 0 });
+    const state = object.car.state();
+    if (time - drive.last >= 1 / SAMPLE_RATE) { drive.samples.push(sampleOf(state, time)); drive.last = time; }
+    // Chase view, unless the scene is seen through its own camera.
+    if (!(lookThrough && cameraKeys().length)) {
+      m.fromArray(state.frame).decompose(v, q1, new three.Vector3());
+      const forward = new three.Vector3(0, 0, -1).applyQuaternion(q1).setY(0).normalize();
+      const want = v.clone().addScaledVector(forward, -9).add(new three.Vector3(0, 3.5, 0));
+      const pose = world.cameraPose();
+      const from = pose ? new three.Vector3(...pose.position) : want.clone();
+      from.lerp(want, Math.min(1, dt * 3));
+      world.setCameraPose({ position: from.toArray(), target: v.clone().add(new three.Vector3(0, 1, 0)).toArray() });
+    }
+  }
+  function stopDrive() {
+    const { node, object, samples } = drive;
+    drive = undefined;
+    object.car.drive(null);
+    node.track.samples = samples;
+    ctx.save();
+    ctx.status(`Recorded ${samples.length ? (samples.at(-1)[0] - samples[0][0]).toFixed(1) : 0} s of driving`);
+  }
+
+  // ---- recording the camera ----
+  function startCameraRecord() {
+    stopModes();
+    if (!world.cameraPose()) return;
+    layout().camera.keys = cameraKeys().filter(key => key.t < time);
+    cameraRecord = { last: -1 };
+    mode = 'camera'; world.lockCamera(false);
+    setPlaying(true); render_();
+    ctx.status('Recording the camera: fly it with the mouse (left drag turns, right drag pans, wheel zooms). Esc stops.');
+  }
+  function stepCameraRecord() {
+    if (time - cameraRecord.last < 1 / CAMERA_RATE) return;
+    cameraRecord.last = time;
+    const pose = world.cameraPose();
+    if (pose) cameraKeys().push(roundCamera({ t: time, ...pose }));
+  }
+
+  function stopModes() {
+    if (mode === 'drive' && drive) stopDrive();
+    if (mode === 'camera') { cameraRecord = undefined; ctx.save(); ctx.status(`Camera: ${cameraKeys().length} keys`); }
+    if (mode === 'drive' || mode === 'camera') { mode = undefined; setPlaying(false); world.lockCamera(lookThrough && cameraKeys().length > 0); dirty = true; render_(); }
+  }
+
+  // ---- preview: the whole scene through the camera, without the editor ----
+  let previewLook = false;
+  function startPreview() {
+    stopModes();
+    previewLook = lookThrough;
+    mode = 'preview'; lookThrough = cameraKeys().length > 0;
+    world.lockCamera(lookThrough);
+    ctx.setChrome(false);
+    panel.hidden = true; stopOverlay.hidden = false;
+    seek(0); setPlaying(true);
+  }
+  function stopPreview() {
+    if (mode !== 'preview') return;
+    mode = undefined; setPlaying(false);
+    lookThrough = previewLook;
+    world.lockCamera(lookThrough && cameraKeys().length > 0);
+    stopOverlay.hidden = true; panel.hidden = false;
+    ctx.setChrome(true);
+    render_();
+  }
+
+  // ---- lanes ----
+  function renderLanes() {
+    lanes.replaceChildren();
+    const rows = [{ id: 'camera', label: '🎥 Camera', keys: cameraKeys().map(k => k.t), selected: cameraSelected }];
+    const chosen = ctx.selected();
+    for (const node of ctx.objectNodes()) {
+      const kind = node.item.startsWith('cars/') ? 'car' : node.item.startsWith('humans.rpk') ? 'npc' : undefined;
+      if (!kind || !(tracked(node) || node === chosen)) continue;
+      const samples = node.track?.samples;
+      rows.push({ id: node.id, label: `${kind === 'car' ? '🚗' : '👤'} ${node.name}`, keys: (node.track?.keys ?? []).map(k => k.t),
+        span: samples?.length ? [samples[0][0], samples.at(-1)[0]] : undefined, selected: node === chosen && !cameraSelected });
+    }
+    for (const row of rows) {
+      const label = el('div', `we-lane-label${row.selected ? ' selected' : ''}`, row.label);
+      label.onclick = () => { selectedKey = -1; cameraSelected = row.id === 'camera'; ctx.select(cameraSelected ? undefined : row.id); render_(); };
+      const lane = el('div', 'we-lane');
+      if (row.span) { const bar = el('div', 'we-take'); bar.style.left = `${row.span[0] / duration() * 100}%`; bar.style.width = `${Math.max(0.3, (row.span[1] - row.span[0]) / duration() * 100)}%`; lane.append(bar); }
+      row.keys.forEach((t, index) => {
+        const mark = el('div', `we-key-mark${row.selected && index === selectedKey ? ' on' : ''}`);
+        mark.style.left = `${t / duration() * 100}%`;
+        mark.title = `${t.toFixed(2)} s`;
+        mark.onpointerdown = event => {
+          event.stopPropagation();
+          if (mode) return;
+          cameraSelected = row.id === 'camera'; ctx.select(cameraSelected ? undefined : row.id);
+          selectedKey = index; setPlaying(false); seek(t); render_();
+        };
+        lane.append(mark);
+      });
+      lane.append(el('div', 'we-playhead'));
+      lane.onpointerdown = event => {
+        if (mode) return;
+        const rect = lane.getBoundingClientRect(), to = x => seek(Math.max(0, Math.min(1, (x - rect.left) / rect.width)) * duration());
+        to(event.clientX); try { lane.setPointerCapture(event.pointerId); } catch { /* not a pressed pointer */ }
+        lane.onpointermove = move => to(move.clientX);
+        lane.onpointerup = () => { lane.onpointermove = lane.onpointerup = null; };
+      };
+      lanes.append(label, lane);
+    }
+    showTime();
+  }
+
+  // ---- what the selection can do ----
+  function renderContext() {
+    context.replaceChildren();
+    const node = cameraSelected ? undefined : ctx.selected();
+    const object = node && ctx.objects.get(node.id);
+    if (cameraSelected) renderCameraContext();
+    else if (object?.npc) renderPersonContext(node, object);
+    else if (object?.car) renderCarContext(node, object);
+    else context.append(el('div', 'we-hint', 'Pick 🎥 Camera, a person or a car (in the tree, the world or here). People walk between keys; cars are driven and recorded; the camera glides through its keys.'));
+  }
+
+  function renderCameraContext() {
+    const keys = cameraKeys(), recording = mode === 'camera';
+    const row = el('div', 'we-row-buttons');
+    const remove = button('Delete key', 'we-danger', () => { keys.splice(selectedKey, 1); selectedKey = -1; ctx.save(); render_(); });
+    remove.disabled = !keys[selectedKey];
+    row.append(
+      button('◆ Key from view', 'we-primary', () => {
+        const pose = world.cameraPose(); if (!pose) return;
+        selectedKey = upsertKey(keys, roundCamera({ t: time, ...pose })); ctx.save(); render_();
+      }, 'Add (or replace) a camera key at this time from where the editor camera looks now'),
+      button(recording ? '■ Stop (Esc)' : '● Record', recording ? 'we-danger' : '', () => recording ? stopModes() : startCameraRecord(), 'Play the scene and record the camera as you fly it; keys after this time are replaced'),
+      remove,
+      button('Clear', 'we-danger', () => { layout().camera.keys = []; selectedKey = -1; world.lockCamera(false); ctx.save(); render_(); }, 'Delete every camera key'));
+    context.append(row);
+    const key = keys[selectedKey];
+    if (key) {
+      const fields = el('div', 'we-row-buttons');
+      fields.append(el('span', 'we-label', 'Time'), numberInput(key.t, 0.05, value => { key.t = Math.max(0, value); keys.sort((a, b) => a.t - b.t); selectedKey = keys.indexOf(key); ctx.save(); seek(key.t); render_(); }),
+        el('span', 'we-label', 'Field of view'), numberInput(key.fov, 1, value => { key.fov = Math.max(5, Math.min(120, value)); ctx.save(); dirty = true; }),
+        button('View from key', '', () => world.setCameraPose(key), 'Put the editor camera on this key'),
+        button('Move key to view', '', () => { const pose = world.cameraPose(); if (pose) { Object.assign(key, roundCamera({ t: key.t, ...pose })); ctx.save(); } }, 'Replace this key with where the editor camera looks now'));
+      context.append(fields);
+    }
+    context.append(el('div', 'we-hint', `${keys.length} key${keys.length === 1 ? '' : 's'}. Fly the editor camera, then key it at a time; the camera glides through the keys. Tick “Through the camera” to look along it.`));
+  }
+
+  function renderPersonContext(node, object) {
+    const keys = node.track?.keys ?? [];
+    const row = el('div', 'we-row-buttons');
+    const remove = button('Delete key', 'we-danger', () => { keys.splice(selectedKey, 1); selectedKey = -1; ctx.save(); dirty = true; render_(); });
+    remove.disabled = !keys[selectedKey];
+    row.append(
+      button('◆ Key here', 'we-primary', () => {
+        node.track ??= {}; node.track.keys ??= [];
+        const pose = object.pose(), animation = node.animation ?? object.npc.animation();
+        selectedKey = upsertKey(node.track.keys, { t: Number(time.toFixed(3)), position: pose.position, rotation: pose.rotation,
+          animation: { id: animation.id ?? null, speed: animation.speed ?? 1, loop: animation.loop !== false } });
+        ctx.save(); dirty = true; render_();
+      }, 'Key where the person stands now, with its animation from the inspector, at this time'),
+      remove,
+      button('Clear', 'we-danger', () => { if (node.track) node.track.keys = []; selectedKey = -1; ctx.save(); render_(); }, 'Delete every key of this person'));
+    context.append(row);
+    const key = keys[selectedKey];
+    if (key) {
+      const fields = el('div', 'we-row-buttons');
+      const select = document.createElement('select'); select.className = 'we-input';
+      select.append(new Option('None (rest pose)', ''));
+      void object.npc.animations().then(list => {
+        for (const animation of list) select.append(new Option(`${animation.own ? '★ ' : ''}${animation.name}`, String(animation.id)));
+        select.value = key.animation?.id === null || key.animation?.id === undefined ? '' : String(key.animation.id);
+      });
+      select.onchange = () => { key.animation = { ...(key.animation ?? { speed: 1, loop: true }), id: select.value === '' ? null : Number(select.value) }; ctx.save(); dirty = true; };
+      fields.append(el('span', 'we-label', 'Time'), numberInput(key.t, 0.05, value => { key.t = Math.max(0, value); keys.sort((a, b) => a.t - b.t); selectedKey = keys.indexOf(key); ctx.save(); seek(key.t); render_(); }),
+        select, el('span', 'we-label', 'Speed'), numberInput(key.animation?.speed ?? 1, 0.1, value => { key.animation = { ...(key.animation ?? { id: null, loop: true }), speed: Math.max(0, Math.min(10, value)) }; ctx.save(); dirty = true; }),
+        button('Move key here', '', () => { const pose = object.pose(); key.position = pose.position; key.rotation = pose.rotation; ctx.save(); dirty = true; }, 'Put this key where the person stands now'));
+      context.append(fields);
+    }
+    context.append(el('div', 'we-hint', 'Move the person with the handles and key it at a time. Between keys it walks straight, facing the way it goes; each key’s animation plays until the next key.'));
+  }
+
+  function renderCarContext(node, object) {
+    const samples = node.track?.samples ?? [];
+    const driving = mode === 'drive' && drive?.node === node;
+    const row = el('div', 'we-row-buttons');
+    const clear = button('Clear take', 'we-danger', () => { if (node.track) node.track.samples = []; object.car.replay(null); ctx.save(); render_(); });
+    clear.disabled = !samples.length || driving;
+    row.append(
+      button(driving ? '■ Stop (Esc)' : '● Drive & record', driving ? 'we-danger' : 'we-primary', () => driving ? stopModes() : startDrive(node),
+        'Take the wheel from this time: the rest of the scene plays while you drive, and the drive is recorded (what was recorded before this time stays)'),
+      clear);
+    context.append(row);
+    context.append(el('div', 'we-hint', samples.length && !driving
+      ? `Take ${samples[0][0].toFixed(1)}–${samples.at(-1)[0].toFixed(1)} s. Seek to a time and drive again to redo the rest.`
+      : 'W/S or ↑/↓: throttle and reverse · A/D or ←/→: steer · Space: brake · Esc: stop. The camera follows the car unless you look through the scene camera.'));
+  }
+
+  function render_() { if (panel.hidden) return; renderLanes(); renderContext(); }
+
+  function numberInput(value, step, onChange) {
+    const input = document.createElement('input'); input.type = 'number'; input.className = 'we-input we-time'; input.step = String(step); input.value = String(Number(Number(value).toFixed(3)));
+    input.onchange = () => { const n = Number(input.value); if (Number.isFinite(n)) onChange(n); };
+    return input;
+  }
+
+  return {
+    get open() { return !panel.hidden; },
+    setOpen,
+    /** The editor's selection changed. */
+    refresh() { if (ctx.selected()) cameraSelected = false; render_(); },
+    /** A new map or layout: drop running modes and start at 0. */
+    reset() { if (mode === 'preview') stopPreview(); stopModes(); setPlaying(false); time = 0; selectedKey = -1; cameraSelected = false; pathKeys = ''; dirty = true; render_(); },
+    /** Objects were placed (again): show them at the current time. */
+    reapply() { dirty = true; },
+  };
+}
+
+function cleanDuration(value) { const n = Number(value); return Number.isFinite(n) && n >= 1 ? Math.min(600, n) : 20; }
+function upsertKey(keys, key) {
+  const near = keys.findIndex(other => Math.abs(other.t - key.t) < 0.05);
+  if (near >= 0) { keys[near] = key; return near; }
+  keys.push(key); keys.sort((a, b) => a.t - b.t);
+  return keys.indexOf(key);
+}
+function roundCamera(key) {
+  const r = n => Math.round(n * 1000) / 1000;
+  return { t: r(key.t), position: key.position.map(r), target: key.target.map(r), fov: r(key.fov) };
+}
+const vector3 = value => Array.isArray(value) && value.length === 3 && value.every(n => Number.isFinite(Number(n))) ? value.map(Number) : undefined;
+function cleanTrack(raw) {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const keys = (Array.isArray(raw.keys) ? raw.keys : []).filter(key => key && Number.isFinite(Number(key.t)) && vector3(key.position))
+    .map(key => ({ t: Math.max(0, Number(key.t)), position: vector3(key.position), rotation: vector3(key.rotation) ?? [0, 0, 0],
+      animation: key.animation && typeof key.animation === 'object'
+        ? { id: key.animation.id === null || key.animation.id === undefined ? null : Number(key.animation.id), speed: Number.isFinite(Number(key.animation.speed)) ? Number(key.animation.speed) : 1, loop: key.animation.loop !== false }
+        : { id: null, speed: 1, loop: true } }))
+    .sort((a, b) => a.t - b.t);
+  const samples = (Array.isArray(raw.samples) ? raw.samples : []).filter(sample => Array.isArray(sample) && sample.length >= 8 && sample.every(Number.isFinite));
+  if (!keys.length && !samples.length) return undefined;
+  return { ...(keys.length ? { keys } : {}), ...(samples.length ? { samples } : {}) };
+}
+function cleanCamera(raw) {
+  const keys = (Array.isArray(raw?.keys) ? raw.keys : []).filter(key => key && Number.isFinite(Number(key.t)) && vector3(key.position) && vector3(key.target))
+    .map(key => ({ t: Math.max(0, Number(key.t)), position: vector3(key.position), target: vector3(key.target), fov: Number.isFinite(Number(key.fov)) ? Number(key.fov) : 50 }))
+    .sort((a, b) => a.t - b.t);
+  return { keys };
+}
 
 // ---- tiny DOM helpers --------------------------------------------------------------------------------------------------
 function kindIcon(key) { return key.startsWith('cars/') ? '🚗' : key.startsWith('humans.rpk') ? '👤' : '◆'; }
@@ -821,6 +1318,20 @@ const CSS = `
 .world-editor .we-count{color:#7d909c}
 .world-editor .we-tag{margin-left:6px;font-size:10px;padding:0 4px;border-radius:3px;background:#3b2f12;color:#ffc23d}
 .world-editor .we-time{width:64px}
+.world-editor .we-cine{position:absolute;left:10px;right:352px;bottom:10px;max-height:46%;display:flex;flex-direction:column;gap:6px;padding:8px;box-sizing:border-box;background:#0d1418ee;border:1px solid #2c3a44;border-radius:6px;box-shadow:0 4px 18px #000a}
+.world-editor .we-cine[hidden],.world-editor .we-cine-stop[hidden]{display:none}
+.world-editor .we-cine-time{min-width:64px}
+.world-editor .we-cine-lanes{display:grid;grid-template-columns:150px 1fr;gap:2px 6px;overflow:auto;min-height:24px}
+.world-editor .we-lane-label{padding:2px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;border-radius:3px}
+.world-editor .we-lane-label:hover{background:#15222a}
+.world-editor .we-lane-label.selected{background:#1f4660}
+.world-editor .we-lane{position:relative;height:20px;background:#081014;border:1px solid #22303a;border-radius:3px;cursor:ew-resize;overflow:hidden}
+.world-editor .we-take{position:absolute;top:5px;height:8px;background:#2f6f4f;border-radius:3px;pointer-events:none}
+.world-editor .we-key-mark{position:absolute;top:4px;width:9px;height:9px;margin-left:-5px;background:#ffc23d;transform:rotate(45deg);cursor:pointer}
+.world-editor .we-key-mark.on{background:#fff;box-shadow:0 0 0 2px #3a8cc0}
+.world-editor .we-playhead{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:#ff5d5d;pointer-events:none}
+.world-editor .we-cine-context{display:flex;flex-direction:column;gap:4px;border-top:1px solid #22303a;padding-top:6px}
+.world-editor .we-cine-stop{position:absolute;left:50%;top:12px;transform:translateX(-50%)}
 .world-editor .we-clock{min-width:52px;font-variant-numeric:tabular-nums}
 .world-editor input[type=range].we-wide{flex:1;min-width:80px}
 .world-editor .we-asleep{background:#1d2b36;color:#8fb7d4}
