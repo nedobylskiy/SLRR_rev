@@ -6,11 +6,97 @@
   "gameVersion": "2.2.1",
   "main": "index.js",
   "settings": [
-    { "key": "enabled", "type": "boolean", "label": "Show grass", "default": true },
-    { "key": "radius", "type": "number", "label": "Radius, m", "description": "How far around the camera grass grows. Larger costs more GPU time.", "min": 15, "max": 120, "step": 1, "default": 55 },
-    { "key": "density", "type": "number", "label": "Density, tufts/m²", "description": "Tufts per square metre near the camera.", "min": 0.5, "max": 12, "step": 0.5, "default": 5 },
-    { "key": "height", "type": "number", "label": "Height, m", "min": 0.15, "max": 1.5, "step": 0.05, "default": 0.45 },
-    { "key": "color", "type": "color", "label": "Colour", "description": "Multiplies the blade texture; match it to the ground.", "default": "#a0a86c" },
-    { "key": "wind", "type": "number", "label": "Wind", "description": "How much the blades sway. 0 = still.", "min": 0, "max": 3, "step": 0.1, "default": 1, "show": "debug" }
+    {
+      "key": "enabled",
+      "type": "boolean",
+      "label": "Show grass",
+      "default": true
+    },
+    {
+      "key": "radius",
+      "type": "number",
+      "label": "Radius, m",
+      "description": "How far around the camera grass grows. Larger costs more GPU time.",
+      "min": 15,
+      "max": 120,
+      "step": 1,
+      "default": 76
+    },
+    {
+      "key": "density",
+      "type": "number",
+      "label": "Density, tufts/m²",
+      "description": "Tufts per square metre near the camera.",
+      "min": 0.5,
+      "max": 12,
+      "step": 0.5,
+      "default": 0.5
+    },
+    {
+      "key": "height",
+      "type": "number",
+      "label": "Height, m",
+      "min": 0.15,
+      "max": 1.5,
+      "step": 0.05,
+      "default": 0.35
+    },
+    {
+      "key": "color",
+      "type": "color",
+      "label": "Colour",
+      "description": "Combined with the blade texture by the blend mode below; match it to the ground.",
+      "default": "#8b9245"
+    },
+    {
+      "key": "blend",
+      "type": "select",
+      "label": "Blend mode",
+      "description": "How the colour meets the blade texture: multiply darkens, overlay and soft light keep contrast, colour keeps the texture's brightness and takes the hue, screen lightens.",
+      "options": [
+        {
+          "value": "multiply",
+          "label": "Multiply"
+        },
+        {
+          "value": "overlay",
+          "label": "Overlay"
+        },
+        {
+          "value": "soft-light",
+          "label": "Soft light"
+        },
+        {
+          "value": "color",
+          "label": "Colour"
+        },
+        {
+          "value": "screen",
+          "label": "Screen"
+        }
+      ],
+      "default": "multiply"
+    },
+    {
+      "key": "strength",
+      "type": "number",
+      "label": "Colour strength",
+      "description": "0 = blade texture as is, 1 = full blend",
+      "min": 0,
+      "max": 1,
+      "step": 0.05,
+      "default": 1
+    },
+    {
+      "key": "wind",
+      "type": "number",
+      "label": "Wind",
+      "description": "How much the blades sway. 0 = still.",
+      "min": 0,
+      "max": 3,
+      "step": 0.1,
+      "default": 0.3,
+      "show": "debug"
+    }
   ]
 }

@@ -17,6 +17,8 @@ const CELL = 12;          // scatter cell size, metres
 const FULL_SHARE = 0.33;
 const MIN_KEEP = 0.2;
 const WIDTH = 0.7;        // tuft width, metres
+// How the colour setting meets the blade texture; the order matches the shader's grassBlend.
+const BLEND_MODES = ['multiply', 'overlay', 'soft-light', 'color', 'screen'];
 
 export default ({ render, three, path, log, settings }) => {
   const THREE = three;
@@ -53,10 +55,12 @@ export default ({ render, three, path, log, settings }) => {
   geometry.instanceCount = 0;
 
   // Shader values that follow the settings.
-  const uniforms = { radius: { value: RADIUS }, full: { value: FULL_RADIUS }, height: { value: settings.get('height') }, wind: { value: settings.get('wind') } };
+  const uniforms = { radius: { value: RADIUS }, full: { value: FULL_RADIUS }, height: { value: settings.get('height') }, wind: { value: settings.get('wind') },
+    tint: { value: new THREE.Color(settings.get('color')) }, blend: { value: BLEND_MODES.indexOf(settings.get('blend')) }, strength: { value: settings.get('strength') } };
 
   // --- Material: the engine's lighting and fog, plus wind, fade and colour variation --------------
-  const material = new THREE.MeshStandardMaterial({ color: settings.get('color'), roughness: 1, metalness: 0, side: THREE.DoubleSide, alphaTest: 0.45 });
+  // The colour is applied in the shader with the chosen blend mode, so the material itself stays white.
+  const material = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0, side: THREE.DoubleSide, alphaTest: 0.45 });
   bladeTexture.then(texture => { material.map = texture; material.needsUpdate = true; });
   material.onBeforeCompile = shader => {
     shader.uniforms.slrrTime = render.uniforms.slrrTime;
@@ -64,6 +68,9 @@ export default ({ render, three, path, log, settings }) => {
     shader.uniforms.grassFull = uniforms.full;
     shader.uniforms.grassHeight = uniforms.height;
     shader.uniforms.grassWind = uniforms.wind;
+    shader.uniforms.grassTintColor = uniforms.tint;
+    shader.uniforms.grassBlend = uniforms.blend;
+    shader.uniforms.grassStrength = uniforms.strength;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
         attribute vec4 grass; uniform float slrrTime; uniform float grassRadius; uniform float grassFull; uniform float grassHeight; uniform float grassWind; varying vec3 vGrassTint;`)
@@ -85,7 +92,19 @@ export default ({ render, three, path, log, settings }) => {
       .replace('#include <project_vertex>', `vec4 mvPosition = viewMatrix * vec4(transformed, 1.0); gl_Position = projectionMatrix * mvPosition;`)
       .replace('#include <worldpos_vertex>', `vec4 worldPosition = vec4(transformed, 1.0);`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vGrassTint;')
+      .replace('#include <common>', `#include <common>
+        varying vec3 vGrassTint; uniform vec3 grassTintColor; uniform int grassBlend; uniform float grassStrength;
+        float grassLuma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+        // The blade texture (base) combined with the chosen colour (tint), per blend mode.
+        vec3 grassBlendColor(vec3 base, vec3 tint) {
+          if (grassBlend == 1) return mix(2.0 * base * tint, 1.0 - 2.0 * (1.0 - base) * (1.0 - tint), step(0.5, base)); // overlay
+          if (grassBlend == 2) return (1.0 - 2.0 * tint) * base * base + 2.0 * tint * base;                               // soft light
+          if (grassBlend == 3) return tint * (grassLuma(base) / max(grassLuma(tint), 1e-3));                              // colour
+          if (grassBlend == 4) return 1.0 - (1.0 - base) * (1.0 - tint);                                                  // screen
+          return base * tint;                                                                                              // multiply
+        }`)
+      .replace('#include <map_fragment>', `#include <map_fragment>
+        diffuseColor.rgb = mix(diffuseColor.rgb, clamp(grassBlendColor(diffuseColor.rgb, grassTintColor), 0.0, 4.0), grassStrength);`)
       .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= vGrassTint;')
       // Both sides of a blade face up, lit like the ground under it (no dark back faces).
       .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize(vNormal);');
@@ -99,7 +118,9 @@ export default ({ render, three, path, log, settings }) => {
 
   settings.onChange((key, value) => {
     if (key === 'enabled') mesh.visible = value;
-    else if (key === 'color') material.color.set(value);
+    else if (key === 'color') uniforms.tint.value.set(value);
+    else if (key === 'blend') uniforms.blend.value = BLEND_MODES.indexOf(value);
+    else if (key === 'strength') uniforms.strength.value = value;
     else if (key === 'height') uniforms.height.value = value;
     else if (key === 'wind') uniforms.wind.value = value;
     else if (key === 'radius' || key === 'density') {

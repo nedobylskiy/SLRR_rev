@@ -137,7 +137,7 @@ The full mod is [mods/asphalt-detail/index.js](../mods/asphalt-detail/index.js).
 
 Free PBR texture sets (ambientCG, Poly Haven) ship exactly these maps. A DirectX-convention normal map (green down) works after flipping its green channel, or with `normalScale.set(1, -1)`.
 
-The mod matches the stock asphalt textures (`asphalt*.dds`, `asp_alap.dds`) and does this:
+The mod matches the plain stock asphalt (`asphalt*.dds`, `asp_alap.dds`) and the city's road textures with their markings (`rcenter1`, `rbegin1`, `centers`, `cross`, `beginend`), parking and car lots (`parkolo01`, `carlotasphalt2`, `parscaperaszfalt1`). `asphalt.png` replaces only the plain ones, so road markings stay. On strips such as `centers.dds` (2048×256) the relief repeats by the image's proportions, so its stones stay round. The core of it:
 
 ```js
 export default async ({ render, three, path, settings }) => {

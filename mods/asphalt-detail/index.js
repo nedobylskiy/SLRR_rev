@@ -7,8 +7,11 @@
 //   asphalt_roughness.png  roughness, white = rough (optional)
 // Free PBR asphalt sets (ambientCG, Poly Haven) ship exactly these maps.
 
-// Stock asphalt textures: asphalt*.dds and asp_alap.dds ("alap" = base). Add the names your map uses.
-const ASPHALT = /(^|\/)(asphalt\w*|asp_alap)\.dds$/;
+// Plain stock asphalt: asphalt*.dds and asp_alap.dds ("alap" = base). asphalt.png replaces only these.
+const PLAIN_ASPHALT = /(^|\/)(asphalt\w*|asp_alap|asp_al2)\.dds$/;
+// Every asphalt that gets the relief: the plain ones plus the city's roads with their markings
+// (rcenter, rbegin, centers, cross, beginend), parking lots and car lots. Add the names your map uses.
+const ASPHALT = /(^|\/)(asphalt\w*|asp_alap|asp_al2|rcenter\d*|rbegin\d*|centers|cross|beginend|parkolo\d*|carlotasphalt\d*|parscaperaszfalt\d*)\.dds$/;
 // The relief repeats this many times per repeat of the colour texture: SLRR stretches one asphalt
 // image over a large area, so a finer relief keeps grain visible up close.
 // Both are settings in mod.json ("detail" and "relief"); materials follow them live.
@@ -21,8 +24,13 @@ export default async ({ render, three, path, log, settings }) => {
   const patched = []; // [material, colour map] of every asphalt material, for live setting changes
   const repeat = (texture, map) => {
     if (!texture) return;
-    if (map) { texture.repeat.copy(map.repeat).multiplyScalar(settings.get('detail')); texture.offset.copy(map.offset); }
-    else texture.repeat.setScalar(settings.get('detail'));
+    if (map) {
+      texture.repeat.copy(map.repeat).multiplyScalar(settings.get('detail')); texture.offset.copy(map.offset);
+      // Road strips such as centers.dds (2048×256) stretch one image along the road: repeat the
+      // relief by the image's proportions so its stones stay round instead of long streaks.
+      const image = map.image, aspect = image?.width && image?.height ? image.width / image.height : 1;
+      if (aspect > 1) texture.repeat.x *= aspect; else if (aspect < 1) texture.repeat.y /= aspect;
+    } else texture.repeat.setScalar(settings.get('detail'));
   };
   settings.onChange(key => {
     for (const [material, map] of patched) {
@@ -30,7 +38,7 @@ export default async ({ render, three, path, log, settings }) => {
       if (key === 'detail') { repeat(material.normalMap, map); repeat(material.roughnessMap, map); }
     }
   });
-  if (render.hasFile(path('asphalt.png'))) render.replaceTexture(ASPHALT, path('asphalt.png'));
+  if (render.hasFile(path('asphalt.png'))) render.replaceTexture(PLAIN_ASPHALT, path('asphalt.png'));
   // Loaded before the game starts building maps (the game waits for this async mod).
   let normal, roughness = null;
   if (render.hasFile(path('asphalt_normal.png'))) {
