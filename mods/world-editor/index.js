@@ -8,7 +8,8 @@
 //       { "type": "group", "id": "…", "name": "Cones", "open": true, "visible": true, "children": [ … ] },
 //       { "type": "object", "id": "…", "name": "kuka_a", "item": "objects.rpk:0x175",
 //         "position": [x, y, z], "rotation": [pitch, yaw, roll], "physics": false, "collision": true, "visible": true } ] }
-// Position is in metres, rotation in degrees. `item` is a key of world.catalog().
+// Position is in metres, rotation in degrees. `item` is a key of world.catalog(). `physics` on an object
+// lets hits move it; on a car it keeps the car awake from the start instead of asleep until something hits it.
 
 const FORMAT = 'slrr-world-layout';
 const VERSION = 1;
@@ -207,7 +208,9 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
         const icon = el('span', 'we-icon', node.type === 'group' ? '▣' : node.item.startsWith('cars/') ? '🚗' : '◆');
         const name = el('span', 'we-name', node.name);
         if (node.type === 'group') name.append(el('span', 'we-count', ` ${objectNodes(node.children).length}`));
-        if (node.type === 'object' && objects.get(node.id)?.physics) name.append(el('span', 'we-tag', 'physics'));
+        const placed = node.type === 'object' && objects.get(node.id);
+        if (placed && node.item.startsWith('cars/')) name.append(el('span', placed.asleep ? 'we-tag we-asleep' : 'we-tag', placed.asleep ? 'asleep' : 'awake'));
+        else if (placed?.physics) name.append(el('span', 'we-tag', 'physics'));
         if (errors.has(node.id)) { row.classList.add('failed'); row.title = errors.get(node.id); }
         name.ondblclick = event => { event.stopPropagation(); rename(node, name); };
         row.append(caret, eye, icon, name);
@@ -330,13 +333,22 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
     row('Rotation', 'rotation', 1, ['Pitch (°)', 'Yaw, heading (°)', 'Roll (°)']);
     inspector.append(grid);
     const car = node.item.startsWith('cars/');
-    const physics = checkbox(car ? 'Physics (pushed by hits)' : 'Physics', object ? object.physics : node.physics, value => {
-      node.physics = value; object?.setPhysics(value); if (object) Object.assign(node, object.pose()); save(); refresh();
-    });
-    physics.title = car ? 'Off: a sleeping car, a solid obstacle. On: a body that wakes and moves when a car hits it.' : 'A body that wakes and moves when a car hits it';
-    const collision = checkbox('Collision', node.collision, value => { node.collision = value; object?.setCollision(value); save(); });
-    collision.querySelector('input').disabled = !!object?.physics;
-    const flags = el('div', 'we-row-buttons'); flags.append(physics, collision);
+    const physicsOn = object ? object.physics : !!node.physics;
+    // Cars are always whole cars; the box says whether one waits asleep until it is hit.
+    const physics = car
+      ? checkbox('Asleep until hit', !physicsOn, value => setPhysics(!value))
+      : checkbox('Physics', physicsOn, value => setPhysics(value));
+    physics.title = car ? 'On: the car stands still and costs nothing until a car hits it, then drives on its own physics and falls asleep again once still. Off: simulated all the time.'
+      : 'A body that wakes and moves when a car hits it';
+    function setPhysics(value) { node.physics = value; object?.setPhysics(value); if (object) Object.assign(node, object.pose()); save(); refresh(); }
+    const flags = el('div', 'we-row-buttons'); flags.append(physics);
+    if (!car) {
+      const collision = checkbox('Collision', node.collision, value => { node.collision = value; object?.setCollision(value); save(); });
+      collision.querySelector('input').disabled = !!object?.physics;
+      flags.append(collision);
+    } else if (object) {
+      flags.append(el('span', 'we-hint we-car-state', object.asleep ? 'now asleep' : 'now awake'));
+    }
     inspector.append(flags);
     const tools = el('div', 'we-row-buttons');
     tools.append(button('To ground', '', () => settle(), 'Drop onto the ground (G)'),
@@ -468,8 +480,8 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
   const modal = el('div', 'we-modal');
   const search = document.createElement('input'); search.className = 'we-input we-search'; search.placeholder = 'Search objects and cars…'; search.type = 'search';
   const categorySelect = document.createElement('select'); categorySelect.className = 'we-input';
-  const carPhysics = checkbox('Cars with physics', false, () => {});
-  carPhysics.title = 'Off: cars are placed sleeping (solid, never move). On: they wake and get pushed when hit.';
+  const carPhysics = checkbox('Cars awake', false, () => {});
+  carPhysics.title = 'Off (usual): placed cars sleep until a car hits them. On: they are simulated from the start.';
   const list = el('div', 'we-list');
   const countLine = el('div', 'we-hint');
   const modalHead = el('div', 'we-modal-head');
@@ -617,6 +629,18 @@ export default ({ world, osd, storage, settings, render, three, log }) => {
     if (key === 'show') { applyVisibility(); refresh(); }
   });
 
+  // Cars wake and sleep on their own: keep the tree's asleep/awake tags current while the editor is open.
+  let carStates = '';
+  setInterval(() => {
+    if (!open) return;
+    const states = objectNodes().map(node => objects.get(node.id)?.asleep ? 1 : 0).join('');
+    if (states === carStates) return;
+    carStates = states;
+    renderTree();
+    const node = selected(), state = inspector.querySelector('.we-car-state');
+    if (state && node) state.textContent = objects.get(node.id)?.asleep ? 'now asleep' : 'now awake';
+  }, 500);
+
   function refresh() {
     renderTree();
     renderInspector();
@@ -691,6 +715,7 @@ const CSS = `
 .world-editor .we-name{overflow:hidden;text-overflow:ellipsis}
 .world-editor .we-count{color:#7d909c}
 .world-editor .we-tag{margin-left:6px;font-size:10px;padding:0 4px;border-radius:3px;background:#3b2f12;color:#ffc23d}
+.world-editor .we-asleep{background:#1d2b36;color:#8fb7d4}
 .world-editor .we-drop-tail{min-height:18px}
 .world-editor .we-drop-tail.over{border-top:2px solid #3a8cc0}
 .world-editor .we-empty,.world-editor .we-hint{color:#8fa3b0;padding:6px}

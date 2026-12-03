@@ -8,6 +8,7 @@ import { settleMapPropFrame, type MapProps } from '../engine/map-props';
 import type { MapTerrain } from '../engine/map-terrain';
 import { mapRenderResource, parseIcfg } from '../engine/map-objects';
 import { poseMatrix } from '../engine/transforms';
+import type { ParkedCar, ParkedCars, ParkedCarTemplate } from './parked-cars';
 
 /**
  * The world of engine mods: put the game's own objects and cars into the loaded map, move and turn
@@ -32,7 +33,10 @@ export interface WorldCatalogItem {
 export interface WorldPose { position: [number, number, number]; rotation: [number, number, number] }
 
 export interface WorldSpawnOptions extends Partial<WorldPose> {
-  /** Moved by hits (a rigid body that wakes when touched) instead of standing still. Objects default to what their CFG says; cars to false (sleeping). */
+  /**
+   * Objects: moved by hits (a rigid body that wakes when touched) instead of standing still; the default is what their CFG says.
+   * Cars are always whole cars that wake when hit; true keeps one simulated from the start instead of asleep.
+   */
   physics?: boolean;
   /** Static objects block cars. Default true. */
   collision?: boolean;
@@ -45,8 +49,10 @@ export interface WorldObject {
   readonly item: WorldCatalogItem;
   /** The group in the scene; change it through setPose, not directly. */
   readonly object3d: THREE.Object3D;
-  /** True for things that can move by themselves (CFG mass or the physics option). */
+  /** Objects: can be moved by hits. Cars: simulated from the start rather than asleep until hit. */
   readonly physics: boolean;
+  /** A car standing asleep (no physics until something hits it). Always false for objects. */
+  readonly asleep: boolean;
   readonly collision: boolean;
   readonly visible: boolean;
   readonly removed: boolean;
@@ -121,8 +127,10 @@ export interface WorldHost {
   generation(): number;
   /** One render model, built like a map object (centimetres scaled to metres). Cached: clone before use. */
   loadModel(assets: Assets, pack: string, renderId: number): Promise<THREE.Group>;
-  /** A car as traffic shows it. Cached: clone before use. */
-  loadCar(assets: Assets, pack: string, id: number): Promise<{ group: THREE.Group; bounds: THREE.Box3; mass: number }>;
+  /** A car as traffic builds it (model with wheel mounts, body box, mass, wheels). Cached: the parked cars clone it. */
+  loadCar(assets: Assets, pack: string, id: number): Promise<ParkedCarTemplate>;
+  /** Steps placed cars and feeds them the player's contacts. */
+  readonly parkedCars: ParkedCars;
   /** Free camera on or off; returns its controls and the element that takes the mouse. */
   freeCamera(enabled: boolean): { camera: THREE.PerspectiveCamera; surface: HTMLElement; controls: { target: THREE.Vector3; enabled: boolean; update(): void } } | undefined;
 }
@@ -137,6 +145,8 @@ interface Blueprint {
   picture: THREE.Box3;
   mass: number;
   movable: boolean;
+  /** Cars: the traffic template a whole car is built from. */
+  car?: ParkedCarTemplate;
 }
 
 const toRadians = THREE.MathUtils.degToRad, toDegrees = THREE.MathUtils.radToDeg;
@@ -303,9 +313,7 @@ export class WorldMods {
 
   private async carBlueprint(item: WorldCatalogItem, host: WorldHost, assets: Assets): Promise<Blueprint> {
     const car = await host.loadCar(assets, item.pack, item.id);
-    const center = car.bounds.getCenter(new THREE.Vector3()), half = car.bounds.getSize(new THREE.Vector3()).multiplyScalar(0.5);
-    return { parts: [{ group: car.group, matrix: new THREE.Matrix4() }], boxes: [{ matrix: new THREE.Matrix4().makeTranslation(center), half }],
-      picture: car.bounds.clone(), body: car.bounds.clone(), mass: car.mass, movable: false };
+    return { parts: [], boxes: [], picture: car.bounds.clone(), body: car.bounds.clone(), mass: car.mass, movable: false, car };
   }
 
   async spawn(item: WorldCatalogItem | string, options: WorldSpawnOptions = {}, owner = 'world'): Promise<WorldObject> {
@@ -314,7 +322,7 @@ export class WorldMods {
     if (!entry) throw new Error(`Nothing to place called ${String(item)}`);
     const blueprint = await this.blueprint(entry, host, map);
     if (this.loaded !== map || map.generation !== host.generation()) throw new Error('The map changed while the object was loading');
-    const placed = new Placed(this.nextId++, entry, blueprint, map, owner, options, this);
+    const placed = new Placed(this.nextId++, entry, blueprint, map, owner, options, this, host.parkedCars);
     this.placed.add(placed);
     host.scene.add(placed.object3d);
     return placed;
@@ -502,7 +510,9 @@ export class WorldMods {
 }
 
 class Placed implements WorldObject {
-  readonly object3d = new THREE.Group();
+  /** A group holding the object's model; for a car, the car's own model, which its physics moves. */
+  readonly object3d: THREE.Object3D;
+  private car?: ParkedCar;
   physics: boolean;
   collision: boolean;
   removed = false;
@@ -511,9 +521,15 @@ class Placed implements WorldObject {
   private propOrigin?: THREE.Matrix4;
 
   constructor(readonly id: number, readonly item: WorldCatalogItem, private blueprint: Blueprint, private map: LoadedMap,
-    readonly owner: string, options: WorldSpawnOptions, private world: WorldMods) {
+    readonly owner: string, options: WorldSpawnOptions, private world: WorldMods, parkedCars: ParkedCars) {
     this.physics = options.physics ?? blueprint.movable;
     this.collision = options.collision ?? true;
+    const start = poseToMatrix({ position: options.position ?? [0, 0, 0], rotation: options.rotation ?? [0, 0, 0] });
+    if (blueprint.car) {
+      this.car = parkedCars.add(blueprint.car, map.terrain, map.collision, start, this.physics);
+      this.object3d = this.car.group;
+      this.car.onMove = () => this.world.syncGizmo(this);
+    } else this.object3d = new THREE.Group();
     this.object3d.name = `World ${item.kind} ${item.name} #${id}`;
     this.object3d.matrixAutoUpdate = false;
     this.object3d.userData.worldObject = this;
@@ -523,12 +539,12 @@ class Placed implements WorldObject {
       copy.traverse(node => { node.userData.worldObject = undefined; });
       this.object3d.add(copy);
     }
-    const pose: WorldPose = { position: options.position ?? [0, 0, 0], rotation: options.rotation ?? [0, 0, 0] };
-    this.object3d.matrix.copy(poseToMatrix(pose));
+    this.object3d.matrix.copy(start);
     if (options.onGround) this.dropToGround(); else this.commit();
   }
 
   get visible() { return this.object3d.visible; }
+  get asleep() { return !!this.car?.asleep; }
 
   pose(): WorldPose { return matrixToPose(this.object3d.matrix); }
 
@@ -537,7 +553,8 @@ class Placed implements WorldObject {
     const pose = { ...this.pose(), ...next };
     this.object3d.matrix.copy(poseToMatrix(pose));
     this.object3d.matrixWorldNeedsUpdate = true;
-    if (!live) this.commit();
+    // A car follows even while dragging, or its physics would put it back.
+    if (!live) this.commit(); else this.car?.setFrame(this.object3d.matrix.clone());
     this.world.syncGizmo(this);
   }
 
@@ -563,6 +580,13 @@ class Placed implements WorldObject {
   private commit() {
     for (const remove of this.removers.splice(0)) remove();
     this.propOrigin = undefined;
+    if (this.car) {
+      // A whole car: put its body where the picture is; physics decides when it moves.
+      this.car.setEnabled(this.object3d.visible && !this.removed);
+      this.car.setFrame(this.object3d.matrix.clone());
+      this.car.setAwake(this.physics, this.physics);
+      return;
+    }
     if (this.removed || !this.object3d.visible) return;
     const frame = this.object3d.matrix.clone();
     if (this.physics && this.map.props) {
@@ -584,6 +608,7 @@ class Placed implements WorldObject {
     if (this.removed) return;
     this.removed = true;
     for (const remove of this.removers.splice(0)) remove();
+    this.car?.dispose();
     this.object3d.removeFromParent();
     this.world.forget(this);
   }

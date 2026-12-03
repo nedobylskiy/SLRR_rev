@@ -1,6 +1,7 @@
 import type {PaintStroke} from '../engine/paint-stroke';
 import { renderMods } from './render-mods';
 import { worldMods } from './world-mods';
+import { ParkedCars } from './parked-cars';
 import { advancePartFlap } from '../engine/part-flap';
 import {paintTargets} from './paint-targets';
 import {hasPaintSurface,isPaintSurface,paintSurfaceGeometry} from './paint-surface';
@@ -416,7 +417,8 @@ export class Viewer {
         }
         return pending;
       },
-      loadCar:async(assets,pack,id)=>{const template=await this.trafficTemplate(assets,{pack,id,weight:1});return {group:template.group,bounds:template.bounds,mass:template.mass};},
+      loadCar:async(assets,pack,id)=>{const template=await this.trafficTemplate(assets,{pack,id,weight:1});return {group:template.group,bounds:template.bounds,mass:template.mass,wheels:template.wheels};},
+      parkedCars:this.parkedCars,
       freeCamera:enabled=>{
         if(enabled){
           if(!this.worldEditRestore)this.worldEditRestore={inspection:this.inspection.enabled,resident:this.inspectResident};
@@ -493,7 +495,9 @@ export class Viewer {
   private driverCameraChassis?:EnginePart;
   private javaDrivers=new Map<number,{node:RenderObject;chassis:EnginePart;driver?:DriverIk;pending?:Promise<void>}>();
   private readonly vehiclePhysics=new VehiclePhysicsClient();
-  private readonly registerTrafficTickContacts=this.vehiclePhysics.setTickContacts(()=>this.trafficPeerContacts());
+  private readonly parkedCars=new ParkedCars();
+  private parkedPrevious?:number;
+  private readonly registerTrafficTickContacts=this.vehiclePhysics.setTickContacts(()=>{this.trafficPeerContacts();this.parkedCars.contacts(this.trafficPeer);});
   /**
    * Player against road traffic on every 120 Hz player physics tick. In the 60 Hz traffic loop the player had
    * already moved a whole rendered frame (≈1.9 m at 200 km/h and 30 fps), so a check per frame could skip a
@@ -872,6 +876,9 @@ export class Viewer {
       this.profiler.record('Shared vehicle physics CPU',this.vehiclePhysics.workMs);
 
       this.profiler.measure('Map props CPU',()=>this.mapProps?.update(this.previousPropFrame===undefined?0:(now-this.previousPropFrame)/1000));this.previousPropFrame=now;
+      // Cars placed by engine mods: whole cars that sleep until the player (or another of them) hits them.
+      if(this.parkedCars.count)this.profiler.measure('Placed cars CPU',()=>{if(!this.vehiclePhysics.runsTickContacts)this.parkedCars.contacts(this.trafficPeer);this.parkedCars.update(this.parkedPrevious===undefined||(this.scriptTimeScale?.()??1)<=0?0:(now-this.parkedPrevious)/1000);});
+      this.parkedPrevious=now;
       this.profiler.measure('Driver IK CPU',()=>{this.driverIk?.update();
       for(const binding of this.javaDrivers.values())if(binding.driver){
         binding.driver.root.visible=this.driverCameraChassis!==binding.chassis&&(this.javaRenderNodes.get(binding.node.id)?.visible??false);

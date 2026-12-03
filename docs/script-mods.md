@@ -174,8 +174,8 @@ The bundled `fps-meter` mod is a complete example. It ships switched off.
 export default async ({ world }) => {
   world.onMap(async map => {
     const bin = await world.spawn('objects.rpk:0x175', { position: [0, 0, -1460], onGround: true });
+    // A whole car, asleep until something hits it.
     const taxi = await world.spawn('cars/traffic/taxi.rpk:0x6', { position: [4, 0, -1460], rotation: [0, 90, 0], onGround: true });
-    taxi.setPhysics(true); // pushed by hits instead of a solid obstacle
   });
 };
 ```
@@ -185,7 +185,7 @@ export default async ({ world }) => {
 | `world.map()` | the loaded map (`{ pack }`), or `undefined` |
 | `world.onMap(listener)` | called after every map load, and at once if a map is loaded |
 | `await world.catalog()` | everything that can be placed: `{ key, kind, pack, id, name, category }`. Objects come from `objects.rpk` by its folders (constructs, lamp, obstacles, tree, wall…), cars from every pack in `cars/traffic`, `cars/racers`, `cars/fake_racers` and `cars/misc` |
-| `await world.spawn(item or key, options?)` | places one thing. Options: `position` (metres), `rotation` (degrees: pitch, yaw, roll), `physics`, `collision` (default true), `onGround` |
+| `await world.spawn(item or key, options?)` | places one thing. Options: `position` (metres), `rotation` (degrees: pitch, yaw, roll), `physics`, `collision` (objects; default true), `onGround` |
 | `world.objects()` | what this mod placed and is still in the world |
 | `world.groundHeight(x, z)` | ground height, or `undefined` off the map |
 | `world.raycast(clientX, clientY)` | what is under a screen point: `{ point, normal, distance, object? }`, where `object` is a placed thing |
@@ -195,9 +195,11 @@ export default async ({ world }) => {
 | `world.focus(point, distance?)` | points the edit camera at a spot |
 | `world.gizmo` | move and turn handles: `attach(object)`, `detach()`, `setMode('translate' or 'rotate')`, `setSpace('world' or 'local')`, `setSnap(metres, degrees)`, `onChange((object, done) => …)` |
 
-A placed object has `pose()`, `setPose({ position, rotation }, live?)`, `setPhysics(on)`, `setCollision(on)`, `setVisible(on)`, `settle()` (drop onto the ground), `bounds()`, `localBounds()`, `remove()`, and the flags `physics`, `collision`, `visible`, `removed`. `setPose(…, true)` moves only the picture, for dragging; collision follows on the next call without it.
+A placed object has `pose()`, `setPose({ position, rotation }, live?)`, `setPhysics(on)`, `setCollision(on)`, `setVisible(on)`, `settle()` (drop onto the ground), `bounds()`, `localBounds()`, `remove()`, and the flags `physics`, `asleep`, `collision`, `visible`, `removed`. `setPose(…, true)` moves only the picture, for dragging; collision follows on the next call without it.
 
-Physics means what map props such as cones and bins do: the object sleeps without cost until a car touches it, then becomes a rigid body that is pushed, falls and settles. Objects take it from their CFG (a body with mass); cars default to sleeping, a solid box of their size. A physical car is pushed as one body: its wheels do not roll.
+Objects: physics means what map props such as cones and bins do. The object sleeps without cost until a car touches it, then becomes a rigid body that is pushed, falls and settles. Objects take it from their CFG (a body with mass); without it they are solid CFG collision boxes.
+
+Cars are whole cars with traffic physics: a body on four sprung wheels that dents where it is hit. A placed car stands asleep and costs nothing. When the player (or another placed car) hits it, it wakes, takes the impulse, rolls or tips, and falls asleep again once it stands still. `physics: true` keeps a car simulated from the start instead. A parked car holds its handbrake, so a push slides it rather than rolling it away.
 
 The bundled `world-editor` mod is the full example: a catalogue with search, a tree of groups, numbers and handles, sleeping or physical cars, one layout per map, and import and export of layouts as JSON files.
 
