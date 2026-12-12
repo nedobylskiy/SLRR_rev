@@ -88,7 +88,28 @@ interface StreamType {
   instanceBounds: Map<number, Sphere>;
   primaryVisible: number;
   unusedSince?: number;
+  /** Bins and movable props: drawn only near the camera (see MapObjectStream.nearPropReach). */
+  near:boolean;
+  /** Far-object quads (map-impostors.ts); null once a bake has failed. */
+  impostor?:{mesh:InstancedMesh;dispose():void}|null;
+  impostorDrawn?:number[];
 }
+
+/** What the owner bakes for a model type: a quad geometry and the lit material that draws it. */
+export interface MapImpostorSource {geometry:BufferGeometry;material:Material;dispose():void}
+/** Where the model / impostor cross-dissolve of one category happens (see MapImpostorFade). */
+export interface MapImpostorRange {
+  /** Models fade out from here (and are gone `width` further); 1e9 when they never fade. */
+  model:number;width:number;
+  /** Impostors fade in from here; 1e9 without impostors. */
+  start:number;
+  /** Impostors have faded out again here (bins); 1e9 when they stay. */
+  end:number;
+}
+const NEVER=1e9;
+/** Placements this much either side of the band go into both batches: the view moves before the next update. */
+const BAND_MARGIN=3;
+const impostorCategories:readonly MapObjectCategory[]=['trees','streetlights','bins'];
 
 /** Keeps map-object geometry near the camera and uploads a bounded number of new instances per frame. */
 export class MapObjectStream {
@@ -141,6 +162,76 @@ export class MapObjectStream {
     this.viewDirty=true;
   }
   setTreesHidden(hidden:boolean){this.setCategoryHidden('trees',hidden);}
+  /** Bins and movable props (cones, crates) are drawn only this close (metres); 0 draws them as far as everything else. */
+  nearPropReach=50;
+  setNearPropReach(metres:number){const value=Number.isFinite(metres)&&metres>0?metres:0;if(value!==this.nearPropReach){this.nearPropReach=value;this.impostorSettingsChanged();}}
+  private reachOf(type:StreamType){return type.near&&this.nearPropReach>0?Math.min(this.distance,this.nearPropReach):this.distance;}
+  /** Trees, streetlights and bins further than this (metres) are drawn as impostors; 0 keeps every model. */
+  impostorDistance=0;
+  private readonly impostorKinds=new Set<MapObjectCategory>(impostorCategories);
+  private impostorFactory?:(meshes:readonly InstancedMesh[],category:MapObjectCategory)=>MapImpostorSource|undefined;
+  private impostorFade?:{uniform(category:MapObjectCategory):{value:{set(x:number,y:number,z:number,w:number):unknown}}};
+  private impostorBakes=0;
+  private readonly viewPosition=new Vector3();
+  private readonly parentInverse=new Matrix4();
+  private hasViewPosition=false;
+  setImpostors(factory:((meshes:readonly InstancedMesh[],category:MapObjectCategory)=>MapImpostorSource|undefined)|undefined,distance=this.impostorDistance){
+    if(factory!==this.impostorFactory)for(const type of this.types){type.impostor?.dispose();type.impostor=undefined;type.impostorDrawn=undefined;}
+    this.impostorFactory=factory;this.impostorDistance=Number.isFinite(distance)&&distance>0?distance:0;this.impostorSettingsChanged();
+  }
+  /** Shader uniforms of the cross-dissolve (MapImpostorFade); the stream keeps them in step with its settings. */
+  setImpostorFade(fade:MapObjectStream['impostorFade']){this.impostorFade=fade;this.impostorSettingsChanged();}
+  setImpostorDistance(metres:number){const value=Number.isFinite(metres)&&metres>0?metres:0;if(value!==this.impostorDistance){this.impostorDistance=value;this.impostorSettingsChanged();}}
+  setImpostorCategory(category:MapObjectCategory,enabled:boolean){
+    if(!impostorCategories.includes(category)||this.impostorKinds.has(category)===enabled)return;
+    if(enabled)this.impostorKinds.add(category);else this.impostorKinds.delete(category);this.impostorSettingsChanged();
+  }
+  /** The cross-dissolve distances of a category; every type of it shares them, so its models share one uniform. */
+  impostorRange(category:MapObjectCategory):MapImpostorRange{
+    const near=category==='bins'&&this.nearPropReach>0,reach=near?Math.min(this.distance,this.nearPropReach):Infinity;
+    const on=this.impostorDistance>0&&this.impostorKinds.has(category)&&!!this.impostorFactory&&!this.inspectResident&&!this.geometryCutoff;
+    const width=Math.max(4,Math.min(20,(near?reach:this.impostorDistance)*.2));
+    // A near-only category swaps to impostors halfway to its reach and lets them fade out at the reach.
+    if(on){const start=near?Math.min(this.impostorDistance,reach/2):this.impostorDistance;return {model:start,width,start,end:near?reach:NEVER};}
+    return {model:near?reach-width:NEVER,width,start:NEVER,end:NEVER};
+  }
+  private impostorSettingsChanged(){
+    if(this.impostorFade)for(const category of impostorCategories){const r=this.impostorRange(category);this.impostorFade.uniform(category).value.set(r.model,r.width,r.start,r.end);}
+    this.viewDirty=this.dirty=true;
+    for(const type of this.types)if(type.category&&impostorCategories.includes(type.category))this.drawQueue.add(type);
+  }
+  get impostorInfo(){
+    const kinds=this.types.filter(t=>t.category&&this.impostorKinds.has(t.category));
+    return `Impostors: ${this.impostorDistance>0&&this.impostorKinds.size?`${[...this.impostorKinds].join(', ')} beyond ${this.impostorDistance} m`:'off'} · baked ${kinds.filter(t=>t.impostor).length}/${kinds.filter(t=>t.meshes).length} types · drawn ${kinds.reduce((n,t)=>n+(t.impostor?.mesh.count??0),0)} · bins / movable props within ${this.nearPropReach>0?`${this.nearPropReach} m`:'full range'}`;
+  }
+  /** The impostor batch of a type, baked on first use (at most one bake per update). */
+  private impostorOf(type:StreamType){
+    if(type.impostor!==undefined)return type.impostor??undefined;
+    if(!this.impostorFactory||!type.baseMeshes||!type.category||type.warming||this.impostorBakes>0)return undefined;
+    this.impostorBakes++;
+    let source:MapImpostorSource|undefined;
+    try{source=this.impostorFactory(type.baseMeshes,type.category);}catch(error){console.warn('Map impostor:',error);}
+    if(!source){type.impostor=null;return undefined;}
+    const mesh=new InstancedMesh(source.geometry,source.material,type.placements.length);
+    mesh.name=`${type.baseMeshes[0]?.name??type.category} / impostor`;mesh.castShadow=false;mesh.receiveShadow=false;
+    mesh.matrixAutoUpdate=false;mesh.count=0;mesh.visible=false;mesh.userData.mapOcclusionRole='prop';
+    this.parent.add(mesh);
+    const own=source;
+    type.impostor={mesh,dispose:()=>{mesh.removeFromParent();mesh.dispose();own.dispose();}};
+    type.impostorDrawn=[];
+    return type.impostor;
+  }
+  private drawImpostors(type:StreamType,indices:readonly number[]){
+    const impostor=type.impostor;if(!impostor)return false;
+    const previous=type.impostorDrawn??[];
+    if(previous.length===indices.length&&indices.every((index,slot)=>previous[slot]===index))return false;
+    const mesh=impostor.mesh;
+    for(let slot=0;slot<indices.length;slot++)mesh.setMatrixAt(slot,type.placements[indices[slot]].matrix);
+    mesh.count=indices.length;mesh.instanceMatrix.needsUpdate=true;
+    if(indices.length)mesh.computeBoundingSphere();
+    mesh.visible=indices.length>0;type.impostorDrawn=[...indices];
+    return true;
+  }
   get treeInfo(){return mapObjectCategories.map(category=>`${category}: ${this.hiddenCategories.has(category)?'hidden':'shown'} (resident ${this.types.filter(t=>t.category===category).reduce((n,t)=>n+(this.useCached(t)?t.placements.length:t.active.length),0)})`).join(' · ');}
   private cachedCellsEnabled=false;
   private cachedCellSize=128;
@@ -252,7 +343,7 @@ export class MapObjectStream {
   setLodStrength(strength:number){this.lodStrength=strength;this.viewDirty=true;}
   get optimizationInfo(){const prepared=this.types.filter(t=>t.mergedMeshes);return `Per-part frustum: ${this.tightFrustum?'on':'off'}; Static batching: ${this.mergeStatic?'on':'off'}${this.geometryCutoff?' (paused by geometry cutoff)':''} · ${this.prepareBatches.size} models queued · prepared parts ${prepared.reduce((n,t)=>n+(t.baseMeshes?.length??0),0)} → ${prepared.reduce((n,t)=>n+t.mergedMeshes!.length,0)}; Auto LOD ${this.autoLod?`on (8 levels: 100% to 40 m, 20% at ${Math.round(lodReach(this.distance,this.lodStrength))} m)`:'off'} · ${this.lod.info}`;}
   private prepareChunks=new Set<StreamType>();
-  setGeometryCutoff(enabled:boolean){
+  setGeometryCutoff(enabled:boolean){queueMicrotask(()=>this.impostorSettingsChanged());
     this.geometryCutoff=enabled;this.prepareChunks.clear();
     for(const type of this.types)if(type.meshes){
       if(enabled&&!type.chunkMeshes)this.prepareChunks.add(type);
@@ -261,12 +352,12 @@ export class MapObjectStream {
     this.viewDirty=true;
   }
   get chunkInfo(){return `Geometry cutoff: ${this.geometryCutoff?'on':'off'} · 64 m cells · preparation queue ${this.prepareChunks.size} · chunk batches ${this.types.reduce((n,t)=>n+(t.chunkMeshes?.filter(m=>m.userData.mapChunk).length??0),0)}`;}
-  setInspectResident(enabled:boolean){this.inspectResident=enabled;this.viewDirty=true;}
+  setInspectResident(enabled:boolean){this.inspectResident=enabled;this.viewDirty=true;this.impostorSettingsChanged();}
   constructor(private readonly parent: Group, private distance = 500, readonly budget = 48,private readonly clock=()=>performance.now()) {}
 
   setRange(value: number) {
     if (!Number.isFinite(value) || value <= 0) throw new Error('Invalid map stream range');
-    this.distance = value; this.dirty = this.viewDirty = true;
+    this.distance = value; this.dirty = this.viewDirty = true; this.impostorSettingsChanged();
   }
 
   setShadowRange(value: number) {
@@ -276,7 +367,8 @@ export class MapObjectStream {
 
   add(placements: StreamPlacement[], load: (wanted: () => boolean) => Promise<Mesh[]>, category:MapObjectCategory|boolean=false,preload=false,daypart?:'day'|'night') {
     const type:StreamType={ placementIds:allocateMapPlacementIds(placements.length),preload,daypart, category:category===true?'trees':category===false?undefined:category, placements, load, priority: Infinity, loading: false, failed: false, active: [], slots: new Map(), pending: [], boundsDirty: false,
-      drawn: [], candidates: [], instanceBounds: new Map(), primaryVisible:0,meshDrawn:new Map(),auxiliary:new Map(),chunkBounds:new Map(),lodMeshes:new Map(),lodLevels:new Map() };
+      drawn: [], candidates: [], instanceBounds: new Map(), primaryVisible:0,meshDrawn:new Map(),auxiliary:new Map(),chunkBounds:new Map(),lodMeshes:new Map(),lodLevels:new Map(),
+      near:category==='bins'||category!=='trees'&&category!=='streetlights'&&placements.length>0&&placements.every(p=>p.movable) };
     this.types.push(type);placements.forEach((placement,index)=>this.placementTypes.set(placement,{type,index}));
     this.dirty = true;
   }
@@ -285,7 +377,7 @@ export class MapObjectStream {
   placementsMoved(placements:readonly StreamPlacement[]){
     const affected=new Set<StreamType>();
     for(const placement of placements){const entry=this.placementTypes.get(placement);if(entry){entry.type.instanceBounds.delete(entry.index);affected.add(entry.type);}}
-    for(const type of affected){type.meshDrawn.clear();type.chunkBounds.clear();type.boundsDirty=true;this.drawQueue.add(type);this.scanQueue.add(type);}
+    for(const type of affected){type.meshDrawn.clear();type.chunkBounds.clear();type.boundsDirty=true;type.impostorDrawn=undefined;this.drawQueue.add(type);this.scanQueue.add(type);}
     if([...affected].some(type=>!type.placements.every(p=>p.movable)))this.shadowRevision++;
     this.viewDirty=true;
   }
@@ -313,6 +405,7 @@ export class MapObjectStream {
     const scale=projection?Math.abs(projection.elements[5])*this.screenHeight:0;
     if(scale!==this.pixelScale){this.pixelScale=scale;this.viewDirty=true;}
     const started=this.clock(),deadline=started+this.frameBudgetMs;
+    this.impostorBakes=0;
     const profile=this.workProfile;let stamp=profile.start();profile.add("updates_count");
     if(continuation)profile.add("continuation_updates_count");
     if(!continuation){
@@ -382,6 +475,7 @@ export class MapObjectStream {
     let viewChanged = this.viewDirty || this.hadView !== !!view || !this.lastFocus.equals(camera);
     if (view) {
       view.updateWorldMatrix(true, false); this.parent.updateWorldMatrix(true, false);
+      if(!continuation){this.viewPosition.setFromMatrixPosition(view.matrixWorld).applyMatrix4(this.parentInverse.copy(this.parent.matrixWorld).invert());this.hasViewPosition=true;}
       this.projection.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse).multiply(this.parent.matrixWorld);
       viewChanged ||= !this.projection.equals(this.lastProjection);
       if(!continuation)this.lastProjection.copy(this.projection);
@@ -427,6 +521,7 @@ export class MapObjectStream {
 
   private draw(type: StreamType, focus: Vector3, cull: boolean) {
     const profile=this.workProfile;const selectStart=profile.start();profile.add("types_drawn_count");
+    if(type.globalCompiled||this.useCached(type))this.drawImpostors(type,[]);
     if(type.globalCompiled){
       for(const mesh of [...type.meshes!,...type.auxiliary.values(),...this.lodBatches(type)]){mesh.visible=false;mesh.removeFromParent();}
       type.boundsDirty=false;return;
@@ -435,7 +530,7 @@ export class MapObjectStream {
       for(const mesh of [...type.meshes!,...this.lodBatches(type),...type.auxiliary.values()])mesh.visible=false;
       const cache=type.cachedCells!;
       const cachedStart=profile.start();
-      if(cache.update(focus,this.distance,cull?this.frustum:undefined,this.shadowRange,this.inspectResident,!!type.category&&this.hiddenCategories.has(type.category)||this.daypartHidden(type),this.markOcclusion))this.revision++;
+      if(cache.update(focus,this.reachOf(type),cull?this.frustum:undefined,this.shadowRange,this.inspectResident,!!type.category&&this.hiddenCategories.has(type.category)||this.daypartHidden(type),this.markOcclusion))this.revision++;
       profile.end("cached_cells_ms",cachedStart);
       if(type.cachedShadowRevision!==cache.shadowRevision){type.cachedShadowRevision=cache.shadowRevision;this.shadowRevision++;profile.add('shadow_invalidations_count');}
       type.primaryVisible=cache.visibleInstances;type.boundsDirty=false;return;
@@ -446,9 +541,17 @@ export class MapObjectStream {
     type.primaryVisible=0;
     profile.add("visibility_placements_count",type.active.length);
     const lodParts=this.autoLod&&!this.geometryCutoff&&!this.inspectResident?this.lodPartsOf(type):undefined,lodTypes=!!lodParts?.parts.size;
+    const reach=this.reachOf(type);
+    const range=type.category&&impostorCategories.includes(type.category)?this.impostorRange(type.category):undefined;
+    const wantsImpostor=!!range&&range.start<NEVER;
+    const impostor=wantsImpostor?this.impostorOf(type):undefined;
+    // The band is decided from the camera itself: the shaders fade by the distance from it to each placement.
+    const eye=this.hasViewPosition?this.viewPosition:focus;
+    const far:number[]=[];
     for (const index of type.active) {
       if(type.category&&this.hiddenCategories.has(type.category)||this.daypartHidden(type))continue;
-      let primary=distanceTo(type.placements[index], focus)<=this.distance;
+      const distance=distanceTo(type.placements[index], focus);
+      let primary=distance<=reach;
       if (primary && cull) {
         let bounds = type.instanceBounds.get(index);
         if (!bounds) { bounds = type.localBounds!.clone().applyMatrix4(type.placements[index].matrix); type.instanceBounds.set(index, bounds); }
@@ -456,13 +559,21 @@ export class MapObjectStream {
       }
       if(primary)type.primaryVisible++;
       if(lodTypes)type.lodLevels.set(index,lodLevel(distanceTo(type.placements[index],focus),lodReach(this.distance,this.lodStrength),type.lodLevels.get(index)??0));
-      if(this.shadowRange>0&&distanceTo(type.placements[index],focus)<=Math.min(this.distance,this.shadowRange))auxiliary.push(index);
+      if(this.shadowRange>0&&distance<=Math.min(reach,this.shadowRange))auxiliary.push(index);
       if(!primary&&!this.inspectResident)continue;
+      // A far object is one impostor quad; its shadow (when in range) still comes from the real model.
+      // Inside the cross-dissolve band both draw and the shaders share the pixels out.
+      if(impostor&&primary){
+        const position=type.placements[index].position,centre=Math.hypot(position.x-eye.x,position.z-eye.z);
+        if(centre>=range!.start-BAND_MARGIN)far.push(index);
+        if(centre>range!.model+range!.width+BAND_MARGIN)continue;
+      }
       visible.push(index);
     }
+    const impostorChanged=this.drawImpostors(type,far);
     const casts=type.meshes!.some(mesh=>mesh.userData.staticMapCaster??mesh.castShadow);
     this.updateShadowSelection(type,casts?auxiliary:[]);
-    let changed=visible.length !== type.drawn.length || visible.some((index, slot) => type.drawn[slot] !== index);
+    let changed=impostorChanged||visible.length !== type.drawn.length || visible.some((index, slot) => type.drawn[slot] !== index);
     profile.end("placement_visibility_ms",selectStart);
     for (const mesh of type.meshes!) {
       if(mesh.userData.globalFacadeSource){mesh.visible=false;mesh.removeFromParent();continue;}
@@ -568,7 +679,8 @@ export class MapObjectStream {
     }
     if(changed)this.revision++;
     const old = type.drawn; type.drawn = visible; type.candidates = old;
-    type.boundsDirty = false;
+    // A tree type still waiting for its impostor bake (one per update) comes back next frame.
+    type.boundsDirty = wantsImpostor&&type.impostor===undefined;
   }
 
   private remove(type: StreamType, slot: number) {
@@ -695,6 +807,7 @@ export class MapObjectStream {
     type.meshes = undefined; type.unusedSince = undefined; type.localBounds = undefined;
     type.baseMeshes=type.chunkMeshes=type.mergedMeshes=undefined;type.warming=false;type.warmPromise=undefined;type.shadowSelection=undefined;type.cachedShadowRevision=undefined;type.meshDrawn.clear();type.chunkBounds.clear();type.lodLevels.clear();
     type.drawn.length = type.candidates.length = 0; type.instanceBounds.clear();
+    type.impostor?.dispose();type.impostor=undefined;type.impostorDrawn=undefined;
   }
   dispose() { this.disposed = true;this.occlusionDirty.clear();this.scanQueue.clear();this.drawQueue.clear(); this.globalFacades?.dispose();this.globalFacades=undefined;for (const type of this.types) this.release(type);this.lodListener();if(this.ownsLod)this.lod.dispose(); this.types = []; this.ordered = []; }
 }

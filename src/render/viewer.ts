@@ -93,7 +93,8 @@ import { mapObjectPlacements, mapObjectSeed, mapRenderResource, mapRenderDaypart
 import { textureAlphaMode } from './texture-alpha';
 import { stockContainerTexture } from './stock-container-texture';
 import {mapObjectCategory,type MapObjectCategory} from './map-object-category';
-import { MapObjectStream, type StreamPlacement } from './map-object-stream';
+import { MapObjectStream, type StreamPlacement, type MapImpostorSource } from './map-object-stream';
+import { bakeMapImpostor, IMPOSTOR_CATEGORIES, MapImpostorFade } from './map-impostors';
 import { MapDebugView, type MapDebugLayer } from './map-debug-view';
 import { MapRoadDebug, type RoadDebugLayer } from './map-road-debug';
 import {MapPedestrianDebug,type PedestrianDebugLayer} from './map-pedestrian-debug';
@@ -351,6 +352,26 @@ export class Viewer {
     this.staticMapShadows.reset();this.vehicleReflections.reset();this.rayOcclusion.reset();this.gpuOcclusion.reset();
   }
   setMapTreesHidden(hidden:boolean){this.hideMapTrees=hidden;this.setMapObjectCategoryHidden('trees',hidden);}
+  /** Trees, streetlights and bins beyond this many metres are camera-facing impostors (map-impostors.ts); 0 keeps real models. */
+  private impostorDistance=60;
+  private readonly impostorKinds=new Set<MapObjectCategory>(IMPOSTOR_CATEGORIES);
+  private readonly impostorFade=new MapImpostorFade();
+  setImpostorDistance(metres:number){this.impostorDistance=metres;this.mapStream?.setImpostorDistance(metres);this.nextStreamUpdate=-Infinity;}
+  setImpostorCategory(category:MapObjectCategory,enabled:boolean){
+    if(enabled)this.impostorKinds.add(category);else this.impostorKinds.delete(category);
+    this.mapStream?.setImpostorCategory(category,enabled);this.nextStreamUpdate=-Infinity;
+  }
+  /** Bins and movable props are drawn only within this many metres; 0 draws them at full range. */
+  private nearPropReach=50;
+  setNearPropReach(metres:number){this.nearPropReach=metres;this.mapStream?.setNearPropReach(metres);this.nextStreamUpdate=-Infinity;this.staticMapShadows.reset();}
+  private bakeMapImpostor(meshes:readonly THREE.Mesh[],category:MapObjectCategory):MapImpostorSource|undefined{
+    const atlas=bakeMapImpostor(this.renderer,meshes,this.lighting.vertexColors.value);
+    if(!atlas)return undefined;
+    const material=this.impostorFade.createImpostorMaterial(atlas,category);
+    // No static shadow mask: the quad runs through the middle of the crown, where the model's own leaves shade it.
+    this.lighting.configureMaterial(material,false);
+    return {geometry:atlas.geometry,material,dispose:()=>{material.dispose();atlas.dispose();}};
+  }
   private sharedMapMaterials=true;
   private earlyMapCulling=true;
   setMapRenderProfile(optimized:boolean,tightFrustum=optimized){
@@ -470,7 +491,7 @@ export class Viewer {
     `Far plane: ${this.farPlaneEnabled?'on':'off'} · primary camera far ${this.camera.far.toFixed(1)} m`,
     `Auxiliary map caster instances (excluded from main color): ${this.mapStream?.auxiliaryVisible??0}`,
     this.lodInfo,
-    ...(this.mapStream?[this.mapStream.chunkInfo,this.mapStream.optimizationInfo,this.mapStream.treeInfo,this.mapStream.cachedCellInfo,this.mapStream.globalFacadeInfo]:[]),
+    ...(this.mapStream?[this.mapStream.chunkInfo,this.mapStream.optimizationInfo,this.mapStream.treeInfo,this.mapStream.impostorInfo,this.mapStream.cachedCellInfo,this.mapStream.globalFacadeInfo]:[]),
     ...this.rayOcclusion.lines(),...this.gpuOcclusion.lines(),
     ...(this.inspection.enabled?[`Observer camera · streamer/culling still use primary camera`,
       `Observer position: ${this.inspection.camera.position.toArray().map(n=>n.toFixed(2)).join(', ')} · far ${this.inspection.camera.far.toFixed(1)} m`,
@@ -804,7 +825,7 @@ export class Viewer {
   }
   constructor(private container: HTMLElement) {
     for(const root of [this.scene,this.model,this.javaRenderRoot])cacheUnchangedTransform(root,()=>this.stableTransforms);
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
     this.profiler = new FrameProfiler(this.renderer);
     this.graphicsDiagnostics=new GraphicsDiagnostics(this.renderer,this.profiler);
     this.rayOcclusion=new MapRaycastOcclusion(this.renderer);
@@ -2249,6 +2270,10 @@ export class Viewer {
     stream.setStaticBatching(this.staticBatching);
     stream.setLodLibrary(this.lodLibrary);stream.setAutoLod(this.autoMapLod);stream.setLodStrength(this.lodStrength);
     stream.setShaderWarmup(meshes=>this.warmShaders(meshes));
+    stream.setImpostorFade(this.impostorFade);
+    for(const category of IMPOSTOR_CATEGORIES)stream.setImpostorCategory(category,this.impostorKinds.has(category));
+    stream.setImpostors((meshes,category)=>this.bakeMapImpostor(meshes,category),this.impostorDistance);
+    stream.setNearPropReach(this.nearPropReach);
     stream.setTightFrustum(this.tightMapFrustum);
     for(const category of this.hiddenMapCategories)stream.setCategoryHidden(category,true);
     stream.setMaterialSharing(this.sharedMapMaterials);
@@ -2428,6 +2453,8 @@ export class Viewer {
       // Night variants keep per-part materials: the shared texture-array material has no self-illumination slot.
       const outputs=unifyBuildings&&isBuildingAlias(batch.alias)&&batch.daypart!=='night'&&wanted()?this.unifyBuildingParts(parts,warnings):parts;
       for(const part of outputs){
+        // Models of impostor categories thin out where their impostors take over (map-impostors.ts).
+        if(batch.category&&IMPOSTOR_CATEGORIES.includes(batch.category))for(const material of Array.isArray(part.material)?part.material:[part.material])this.impostorFade.configureModel(material,batch.category);
         part.userData.mapOcclusionRole=batch.movable||batch.category?'prop':'structure';
         if(batch.movable){part.userData.staticMapCaster=false;const materials=Array.isArray(part.material)?part.material:[part.material];part.castShadow=materials.some(m=>!m.transparent);}
       }
