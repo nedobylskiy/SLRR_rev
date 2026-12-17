@@ -130,3 +130,22 @@ test('condition reflects severe localized permanent crumpling while elastic flex
   for(let i=0;i<Math.ceil(panel.beams.length*.02);i++)panel.beams[i].rest=panel.beams[i].initial*.99;
   assert.ok(panel.deformationCondition>.98,'minor isolated plastic strain should preserve high condition');
 });
+
+test('groundSlide reports the node sliding fastest along the ground, ignoring nodes in the air', () => {
+  const p = create();
+  p.groundHeight = () => 1.29;
+  p.advance(1 / 240);
+  p.velocities.fill(0);
+  assert.equal(p.groundSlide(4), undefined, 'a panel at rest does not scrape');
+  const ground = 1.29 + .015, nodes = p.positions.length / 3;
+  const onGround = Array.from({ length: nodes }, (_, i) => i).filter(i => p.positions[i * 3 + 1] <= ground + 1e-6);
+  const airborne = Array.from({ length: nodes }, (_, i) => i).filter(i => p.positions[i * 3 + 1] > ground + .02);
+  assert.ok(onGround.length && airborne.length);
+  const touching = onGround[0] * 3, flying = airborne[0] * 3;
+  p.velocities[touching] = 6; p.velocities[touching + 2] = 2;
+  p.velocities[flying] = 20;
+  const slide = p.groundSlide(4)!;
+  assert.deepEqual(slide.velocity, [6, 0, 2]);
+  assert.deepEqual(slide.point, [p.positions[touching], p.positions[touching + 1], p.positions[touching + 2]]);
+  assert.equal(p.groundSlide(7), undefined);
+});

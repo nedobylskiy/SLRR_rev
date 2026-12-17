@@ -1,0 +1,17 @@
+{
+  "name": "FPS meter",
+  "description": "Frame rate and frame time over the game, drawn with the mod OSD. An example of OSD text, a panel and a button.",
+  "author": "SLRR_rev",
+  "version": "1.0.0",
+  "gameVersion": "2.2.1",
+  "main": "index.js",
+  "enabled": false,
+  "settings": [
+    { "key": "corner", "type": "select", "label": "Corner", "options": [
+      { "value": "top-left", "label": "Top left" }, { "value": "top-right", "label": "Top right" },
+      { "value": "bottom-left", "label": "Bottom left" }, { "value": "bottom-right", "label": "Bottom right" } ], "default": "top-right" },
+    { "key": "color", "type": "color", "label": "Text colour", "default": "#9cf5c8" },
+    { "key": "size", "type": "number", "label": "Text size", "description": "Share of the screen height", "min": 0.015, "max": 0.06, "step": 0.005, "default": 0.025 },
+    { "key": "details", "type": "boolean", "label": "Frame time", "description": "Also show the slowest frame of the last half second", "default": true }
+  ]
+}

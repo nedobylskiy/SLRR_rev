@@ -112,7 +112,7 @@ export class TireEffects {
     this.smokeGeometry.setDrawRange(0, 0);
     const material = new THREE.ShaderMaterial({ transparent: true, depthWrite: false,
       vertexShader: 'attribute float aAlpha; attribute float aSize; varying float vAlpha; void main() { vAlpha = aAlpha; vec4 p = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * p; gl_PointSize = clamp(aSize * 155.0 / max(1.0, -p.z), 1.0, 96.0); }',
-      fragmentShader: 'varying float vAlpha; void main() { float r = length(gl_PointCoord - vec2(0.5)); float edge = 1.0 - smoothstep(0.12, 0.5, r); gl_FragColor = vec4(vec3(0.48), vAlpha * edge); }',
+      fragmentShader: 'varying float vAlpha; void main() { float r = length(gl_PointCoord - vec2(0.5)); float edge = 1.0 - smoothstep(0.12, 0.5, r); gl_FragColor = vec4(vec3(0.196), vAlpha * edge);\n#include <colorspace_fragment>\n}',
     });
     this.smokePoints = new THREE.Points(this.smokeGeometry, material);
     this.smokePoints.frustumCulled = false;

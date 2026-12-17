@@ -14,6 +14,8 @@ Date of primary research: October 23, 2026. Object is a specific local Steam ins
 |[Maps](maps.md)|Loading built-in Test Track and support boundaries|
 |[Minimap research](minimap-research.md)|Upstream Navigator implementations, installed tiles, camera/marker behavior and implementation plan|
 |[Java traffic bridge](traffic-java-bridge.md)|Police/rival appearance notifications, live native poses, Java-owned cars and remaining pursuit work|
+|[Collision sparks](collision-sparks.md)|Sparks from hits and scrapes: physics cues, emission and look|
+|[Post-processing](post-processing.md)|Optional bloom, light balance and exposure for the main view, and where to switch them on|
 |[Music integration](music.md)|Original Java Sound calls, browser playback, and track metadata|
 | [TUFA/TREE](formats/tufa.md) |Original `.class`, constants, methods, nodes|
 |[Other formats](formats/other.md)|CFG, textures, maps, animation, unknown|
@@ -31,6 +33,8 @@ Date of primary research: October 23, 2026. Object is a specific local Steam ins
 | [Part source runtime](part-runtime.md) |Original save/load via memory and check limits|
 |[Java virtual filesystem](virtual-filesystem.md)|Replaceable KeyValue backend, IndexedDB overlay, and SDAT File calls|
 |[Multiplayer](multiplayer.md)|Server authority, snapshots, lifecycle|
+|[Script mods](script-mods.md)|JS/TS mods that hook Java methods; multiplayer veto examples|
+|[Render mods](render-mods.md)|Mods that replace textures and materials, custom shaders, refraction water, normal maps, sprite grass|
 |[DLLs and binaries](legacy-extensions.md)|runDLL/runMethod, intermediate EXE, bridge errors|
 |[Roadmap](roadmap.md)|Stages with acceptance criteria|
 |[Sources](sources.md)|Direct links, versions, reliability|

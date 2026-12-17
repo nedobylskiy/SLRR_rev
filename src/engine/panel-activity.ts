@@ -48,7 +48,9 @@ export class PanelActivity {
     // new penetration; impulses, shocks and obstacle tests remain independent.
     for (let i = 0; i < p.length; i += 3) {
       point.fromArray(p, i).applyMatrix4(delta);
-      if (Math.min(p[i + 1], point.y) < this.panel.groundHeight(point.x, point.z, p[i + 1]) + PANEL_GROUND_CLEARANCE - 0.001) {this.threatReason='ground';return true;}
+      // A cage node standing off the real surface (contactGap) meets the road only with its metal.
+      const gap = this.panel.contactGap(i / 3);
+      if (Math.min(p[i + 1], point.y) < this.panel.groundHeight(point.x, point.z, p[i + 1] + gap) + PANEL_GROUND_CLEARANCE - gap - 0.001) {this.threatReason='ground';return true;}
     }
     return false;
   }

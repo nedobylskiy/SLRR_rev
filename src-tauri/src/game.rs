@@ -19,6 +19,10 @@ const ALLOWED: &[&str] = &[
     "rpk", "rdb", "scx", "scy", "bon", "skl", "matrixdata", "class", "java", "cfg", "tex", "ptx", "dds", "png", "jpg",
     "jpeg", "tga", "bmp", "trc", "walk", "rest", "mp3", "ogg", "wav",
 ];
+/// Engine mods may also hold their scripts and data.
+const MOD_EXTRA: &[&str] = &["js", "mjs", "json"];
+/// Catalog prefix of the engine's own mods folder (see [`GameProvider::new`]).
+const MODS_PREFIX: &str = "mods/";
 /// Same ceiling as the dev server's browser import limit.
 const MAX_FILE: u64 = 128 * 1024 * 1024;
 const MAX_VIDEO: usize = 32 * 1024 * 1024;
@@ -34,6 +38,10 @@ pub struct GameProvider {
     /// Checked again on each request while no root is known: on Android the
     /// installation is copied into app storage after the page has loaded.
     later: Vec<PathBuf>,
+    /// The engine's mods folder (script and render mods), shown in the catalog under `mods/` in place
+    /// of anything the game folder has there. None: `mods` inside the game folder (Android, where the
+    /// player copies one folder with the game and its mods onto the phone).
+    mods: Option<PathBuf>,
     index: OnceLock<Result<Vec<u8>, String>>,
     videos: Mutex<HashMap<String, Arc<OnceLock<Result<Vec<u8>, String>>>>>,
 }
@@ -63,6 +71,15 @@ fn readable(relative: &str, path: &Path) -> bool {
     ALLOWED.contains(&extension(path).as_str()) || lower.starts_with("save/") || lower == "streetlegal_redline.exe"
 }
 
+fn is_mod_path(relative: &str) -> bool {
+    relative.replace('\\', "/").to_ascii_lowercase().starts_with(MODS_PREFIX)
+}
+
+fn mod_readable(path: &Path) -> bool {
+    let ext = extension(path);
+    ALLOWED.contains(&ext.as_str()) || MOD_EXTRA.contains(&ext.as_str())
+}
+
 fn query_param(query: Option<&str>, name: &str) -> Option<String> {
     query?.split('&').find_map(|pair| {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
@@ -71,8 +88,12 @@ fn query_param(query: Option<&str>, name: &str) -> Option<String> {
 }
 
 impl GameProvider {
-    pub fn new(root: Option<PathBuf>, later: Vec<PathBuf>) -> Self {
-        Self { root: Mutex::new(root), later, index: OnceLock::new(), videos: Mutex::new(HashMap::new()) }
+    pub fn new(root: Option<PathBuf>, later: Vec<PathBuf>, mods: Option<PathBuf>) -> Self {
+        Self { root: Mutex::new(root), later, mods, index: OnceLock::new(), videos: Mutex::new(HashMap::new()) }
+    }
+
+    fn mods_dir(&self, root: &Path) -> PathBuf {
+        self.mods.clone().unwrap_or_else(|| root.join("mods"))
     }
 
     pub fn root(&self) -> Option<PathBuf> {
@@ -110,10 +131,23 @@ impl GameProvider {
                 .into_iter()
                 .filter_map(|file| {
                     let relative = file.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/");
+                    if is_mod_path(&relative) {
+                        return None;
+                    }
                     let size = if readable(&relative, &file) { fs::metadata(&file).map(|m| m.len()).unwrap_or(0) } else { 0 };
                     Some(IndexEntry { path: relative, size })
                 })
                 .collect();
+            let mods = self.mods_dir(root);
+            if mods.is_dir() {
+                let mut files = Vec::new();
+                walk(&mods, &mut files).map_err(|e| e.to_string())?;
+                entries.extend(files.into_iter().filter_map(|file| {
+                    let relative = file.strip_prefix(&mods).ok()?.to_string_lossy().replace('\\', "/");
+                    let size = if mod_readable(&file) { fs::metadata(&file).map(|m| m.len()).unwrap_or(0) } else { 0 };
+                    Some(IndexEntry { path: format!("{MODS_PREFIX}{relative}"), size })
+                }));
+            }
             entries.sort_by(|a, b| a.path.cmp(&b.path));
             serde_json::to_vec(&entries).map_err(|e| e.to_string())
         });
@@ -131,6 +165,17 @@ impl GameProvider {
     }
 
     fn file(&self, root: &Path, requested: &str, range: Option<&str>) -> Result<Reply, String> {
+        if is_mod_path(requested) {
+            let mods = self.mods_dir(root);
+            let file = self.safe_path(&mods, &requested.replace('\\', "/")[MODS_PREFIX.len()..])?;
+            if !mod_readable(&file) {
+                return Ok(text(StatusCode::FORBIDDEN, format!("Unsupported mod file type: .{}", extension(&file))));
+            }
+            if fs::metadata(&file).map_err(|e| e.to_string())?.len() > MAX_FILE {
+                return Err("File exceeds 128 MiB browser import limit".into());
+            }
+            return Ok(reply(StatusCode::OK, "application/octet-stream", fs::read(&file).map_err(|e| e.to_string())?));
+        }
         let file = self.safe_path(root, requested)?;
         let base = fs::canonicalize(root).map_err(|e| e.to_string())?;
         let relative = file.strip_prefix(&base).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();

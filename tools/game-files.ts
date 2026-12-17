@@ -23,3 +23,26 @@ export async function safeGamePath(requested: string) {
   if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Path outside game root');
   return target;
 }
+
+/**
+ * Engine mods (script and render mods) belong to this application, not to the game: they live in
+ * `mods/` of the checkout (or SLRR_MODS_DIR) and appear in the game catalog under `mods/`, in place of
+ * anything the game folder has there.
+ */
+export const modsRoot = path.resolve(process.env.SLRR_MODS_DIR ?? 'mods');
+export const MODS_PREFIX = 'mods/';
+export const isModPath = (relative: string) => relative.replaceAll('\\', '/').toLowerCase().startsWith(MODS_PREFIX);
+
+/** Files of the mods folder as catalog paths (`mods/...`); none when the folder does not exist. */
+export async function walkMods(): Promise<{ file: string, path: string }[]> {
+  const files = await walk(modsRoot).catch(() => [] as string[]);
+  return files.map(file => ({ file, path: MODS_PREFIX + path.relative(modsRoot, file).replaceAll('\\', '/') }));
+}
+
+export async function safeModPath(requested: string) {
+  const base = await realpath(modsRoot);
+  const target = await realpath(path.resolve(base, requested.replaceAll('\\', '/').slice(MODS_PREFIX.length)));
+  const relative = path.relative(base, target);
+  if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Path outside mods folder');
+  return target;
+}

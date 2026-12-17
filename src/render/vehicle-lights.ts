@@ -25,6 +25,26 @@ export function cfgRenderVisible(flags = 0, active = 0): boolean {
 }
 
 
+type LinkedPart = { readonly parent?: LinkedPart };
+
+/** The assembly that carries the car's wiring: the largest connected part tree of a world. */
+export function poweredAssembly<T extends LinkedPart>(parts: Iterable<T>): LinkedPart | undefined {
+  const sizes = new Map<LinkedPart, number>();
+  let best: LinkedPart | undefined, most = 0;
+  for (const part of parts) {
+    let root: LinkedPart = part; while (root.parent) root = root.parent;
+    const size = (sizes.get(root) ?? 0) + 1; sizes.set(root, size);
+    if (size > most) { most = size; best = root; }
+  }
+  return best;
+}
+
+/** Light channels a part's lamps see: none once the part has been knocked off the powered assembly. */
+export function partLightMask(part: LinkedPart, powered: LinkedPart | undefined, active: number): number {
+  let root: LinkedPart = part; while (root.parent) root = root.parent;
+  return root === powered ? active : 0;
+}
+
 export function applyCfgRenderChannels(group: { children: { userData: Record<string, any>; visible: boolean }[] }, active: number): void {
   for (const child of group.children) if (child.userData.lightFlags !== undefined)
     child.visible = cfgRenderVisible(child.userData.lightFlags, active);

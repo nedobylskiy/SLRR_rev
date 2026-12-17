@@ -47,9 +47,11 @@ export class PanelCollisionSkin {
     }
     this.coordinates=new Float64Array(this.uniqueBindings.length*3);
   }
-  write(panel:DeformablePanel,inverse:Matrix4,output:number[],start:number){
+  /** `supported`: grounded nodes where the body carries them (see DeformablePanel.skinSupported). */
+  write(panel:DeformablePanel,inverse:Matrix4,output:number[],start:number,supported=false){
     for(let i=0;i<this.uniqueBindings.length;i++){
-      panel.skin(this.uniqueBindings[i],this.coordinates,i*3);
+      if(supported)panel.skinSupported(this.uniqueBindings[i],this.coordinates,i*3);
+      else panel.skin(this.uniqueBindings[i],this.coordinates,i*3);
       this.point.fromArray(this.coordinates,i*3).applyMatrix4(inverse).toArray(this.coordinates,i*3);
     }
     for(let i=0;i<this.indices.length;i++){
