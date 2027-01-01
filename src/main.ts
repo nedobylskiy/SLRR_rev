@@ -768,7 +768,12 @@ cachedCellsCheck.onchange=()=>{void updateCachedCells();};
 cellSizeSelect.onchange=()=>{void updateCachedCells();};
 const unifiedBuildingsStorageKey='slrr.graphics.unifiedBuildingMaterials.v1';
 const unifiedBuildingsLabel=textElement('label','Unified building materials'),unifiedBuildingsCheck=document.createElement('input');
-try{unifiedBuildingsCheck.checked=localStorage.getItem(unifiedBuildingsStorageKey)==='1';}catch{ /* Keep the default when browser storage is unavailable. */ }
+// City texture arrays cost about 151 MiB. Keep them opt-in on touch devices.
+unifiedBuildingsCheck.checked=window.matchMedia('(pointer: fine)').matches;
+try{
+  const saved=localStorage.getItem(unifiedBuildingsStorageKey);
+  if(saved!==null)unifiedBuildingsCheck.checked=saved==='1';
+}catch{ /* Keep the device default when browser storage is unavailable. */ }
 unifiedBuildingsCheck.type='checkbox';unifiedBuildingsLabel.prepend(unifiedBuildingsCheck);mapDebugOptions.append(unifiedBuildingsLabel);
 unifiedBuildingsLabel.title='Experimental: merge compatible opaque parts of each building model using a shared texture-array material. Saved in this browser. Re-enter the map, reload the page or rerun the benchmark after changing this setting. Transparent and unsupported surfaces stay original.';
 const unifiedBuildingsStatus=textElement('span','');mapDebugOptions.append(unifiedBuildingsStatus);
@@ -829,8 +834,8 @@ farCullInput.onchange=()=>{
 };
 const framePacingStorageKey='slrr.graphics.framePacing.v1';
 const framePacingLabel=textElement('label','Frame pacing '),framePacingSelect=document.createElement('select');
-let framePacing:FramePacing='auto';
-try{framePacing=parseFramePacing(localStorage.getItem(framePacingStorageKey))??'auto';}catch{ /* Keep the default when browser storage is unavailable. */ }
+let framePacing:FramePacing='vsync';
+try{framePacing=parseFramePacing(localStorage.getItem(framePacingStorageKey))??framePacing;}catch{ /* Keep the default when browser storage is unavailable. */ }
 let framePacingRefreshHz=0;
 /** Even cadences exist only at the refresh rate divided by whole numbers, so the menu follows the current screen. */
 const buildFramePacingOptions=(refreshMs:number)=>{

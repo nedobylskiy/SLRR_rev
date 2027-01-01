@@ -12,7 +12,7 @@
  * The browser calls animation frames once per display refresh, so the available even levels are the refresh
  * rate divided by whole numbers: 60/30/20 on a 60 Hz screen, 144/72/48/36 on a 144 Hz one.
  */
-const MISS_WINDOW=20,MISSES_TO_SLOW=3,MAX_PERIOD_MS=35,BASE_PATIENCE=90,MAX_PATIENCE=900;
+const MISS_WINDOW=30,MISSES_TO_SLOW=9,MAX_PERIOD_MS=35,BASE_PATIENCE=60,MAX_PATIENCE=450;
 export type FramePacing='auto'|'vsync'|`fps:${number}`;
 
 /** Even fixed cadences below the refresh rate on a screen refreshing every `refreshMs`, fastest first. */
@@ -107,12 +107,13 @@ export class FramePacer {
       this.patience=this.sinceFaster<BASE_PATIENCE*2?Math.min(MAX_PATIENCE,this.patience*2):BASE_PATIENCE;
       this.divisor++;this.recent=[];this.clean=0;return;
     }
-    if(missed){this.clean=0;return;}
+    // Occasional streaming stalls shouldn't restart the entire recovery window.
+    if(missed){this.clean=Math.max(0,this.clean-5);return;}
     if(this.divisor<=1||++this.clean<this.patience)return;
-    // Nearly every frame must fit, not the typical one: a scene where every third frame misses is exactly
-    // the uneven 17/33 ms mix this avoids.
-    const sorted=[...this.works].sort((a,b)=>a-b),heavy=sorted[Math.floor(sorted.length*.9)]??Infinity;
-    if(heavy>(this.divisor-1)*this.refreshMs*.95)return;
+    const sorted=[...this.works].sort((a,b)=>a-b),heavy=sorted[Math.floor(sorted.length*.75)]??Infinity;
+    // At a lower cadence the browser batches more work and the GPU may
+    // downclock. Periodically measure full cadence even if CPU estimates lag.
+    if(heavy>(this.divisor-1)*this.refreshMs*.95&&this.clean<this.patience+120)return;
     this.divisor--;this.recent=[];this.clean=0;this.sinceFaster=0;
   }
 }

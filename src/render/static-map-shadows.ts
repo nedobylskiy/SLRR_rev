@@ -1,5 +1,5 @@
-import { Color, Group, Matrix4, Material, Mesh, MeshDepthMaterial, MeshStandardMaterial, NearestFilter,
-  OrthographicCamera, RGBADepthPacking, Scene, Vector3, Vector4, WebGLRenderer, WebGLRenderTarget } from 'three';
+import { Color, DepthTexture, Group, LessEqualCompare, LinearFilter, Matrix4, Material, Mesh, MeshDepthMaterial, MeshStandardMaterial,
+  OrthographicCamera, Scene, Vector3, Vector4, WebGLRenderer, WebGLRenderTarget } from 'three';
 /** Minimum time between re-bakes caused only by streamed objects (moving 40 m or a sun turn re-bakes at once). */
 export const STREAM_REBAKE_MS=4000;
 /** Cached static-scene projection for ground without authored lightmap textures. */
@@ -21,7 +21,14 @@ export class StaticMapShadows {
   }
   readonly available = {value:0};
   readonly matrix = {value:new Matrix4()};
-  readonly texture = {value:null as WebGLRenderTarget['texture'] | null};
+  readonly texture = {value:null as DepthTexture | null};
+  // WebGL validates the sampler even before the first bake and while shadows
+  // are disabled. Bind an allocated comparison texture in both cases.
+  private readonly fallback = new DepthTexture(1,1);
+  constructor(){
+    this.fallback.compareFunction=LessEqualCompare;
+    this.fallback.needsUpdate=true;
+  }
   private target?: WebGLRenderTarget;
   private camera = new OrthographicCamera(-160,160,160,-160,1,701);
   private scene = new Scene();
@@ -49,7 +56,8 @@ export class StaticMapShadows {
       shader.uniforms.slrrStaticAvailable = this.available;
       shader.uniforms.slrrStaticHard = this.hard;
       shader.uniforms.slrrStaticTexel = this.texel;
-      shader.uniforms.slrrStaticMap = this.texture;
+      const cache=this;
+      shader.uniforms.slrrStaticMap = {get value(){return cache.texture.value??cache.fallback;}};
       shader.uniforms.slrrStaticMatrix = this.matrix;
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>','#include <common>\nuniform mat4 slrrStaticMatrix;\nvarying vec4 vSlrrStaticCoord;')
@@ -65,35 +73,40 @@ uniform float slrrStaticEnabled;
 uniform float slrrStaticAvailable;
 uniform float slrrStaticHard;
 uniform float slrrStaticTexel;
-uniform sampler2D slrrStaticMap;
+uniform highp sampler2DShadow slrrStaticMap;
 varying vec4 vSlrrStaticCoord;`)
         .replace('#include <opaque_fragment>',`
 if (slrrStaticEnabled > 0.5 && slrrStaticAvailable > 0.5) {
   vec3 p = vSlrrStaticCoord.xyz / vSlrrStaticCoord.w;
   if (all(greaterThan(p,vec3(0.001))) && all(lessThan(p,vec3(0.999)))) {
-    float lit = 0.0;
+    vec2 center = (floor(p.xy / slrrStaticTexel) + 0.5) * slrrStaticTexel;
+    float referenceDepth = p.z - 0.0006;
+    float lit;
     if (slrrStaticHard > 0.5) {
-      lit = step(p.z-0.0006, unpackRGBAToDepth(texture2D(slrrStaticMap,p.xy)));
+      lit = texture(slrrStaticMap, vec3(center, referenceDepth));
     } else {
-    for (int x=-1;x<=1;x++) for (int y=-1;y<=1;y++) {
-      float depth = unpackRGBAToDepth(texture2D(slrrStaticMap,p.xy+vec2(float(x),float(y))*slrrStaticTexel));
-      lit += step(p.z-0.0006,depth);
-    }
-    lit /= 9.0;
+      // Two linear comparisons per axis give weights (1/3, 1/3, 1/3).
+      // Keep the original 3x3 box footprint with four hardware PCF samples.
+      vec2 d = vec2(1.0, -1.0) * (2.0 / 3.0) * slrrStaticTexel;
+      lit = 0.25 * (
+        texture(slrrStaticMap, vec3(center + d.xx, referenceDepth)) +
+        texture(slrrStaticMap, vec3(center + d.xy, referenceDepth)) +
+        texture(slrrStaticMap, vec3(center + d.yx, referenceDepth)) +
+        texture(slrrStaticMap, vec3(center + d.yy, referenceDepth)));
     }
     outgoingLight = (outgoingLight-totalEmissiveRadiance) * mix(0.55,1.0,lit) + totalEmissiveRadiance;
   }
 }
 #include <opaque_fragment>`);
     };
-    material.customProgramCacheKey = () => `${key}|slrr-static-shadow-v2`;
+    material.customProgramCacheKey = () => `${key}|slrr-static-shadow-v3`;
   }
 
   private depth(source: Material) {
     let entry = this.depths.get(source);
     if (!entry) {
       const surface = source as MeshStandardMaterial;
-      const material = new MeshDepthMaterial({depthPacking:RGBADepthPacking,side:source.shadowSide??source.side,
+      const material = new MeshDepthMaterial({colorWrite:false,side:source.shadowSide??source.side,
         map:surface.map,alphaMap:surface.alphaMap,alphaTest:source.alphaTest});
       const release = () => { material.dispose();source.removeEventListener('dispose',release);this.depths.delete(source); };
       source.addEventListener('dispose',release);
@@ -112,8 +125,15 @@ if (slrrStaticEnabled > 0.5 && slrrStaticAvailable > 0.5) {
     // into the 2048² target (+3–6 ms GPU on that frame). Newly streamed casters can wait a few seconds.
     if (this.available.value && now-this.updated<STREAM_REBAKE_MS && !moved && !turned && !resized) return;
     const resolution=this.nightResolution?3072:2048;
-    this.target ??= new WebGLRenderTarget(resolution,resolution,{minFilter:NearestFilter,magFilter:NearestFilter});
-    if(resized){this.target.setSize(resolution,resolution);this.available.value=0;}
+    if (!this.target || resized) {
+      this.target?.dispose();
+      this.available.value = 0;
+      this.texture.value = null;
+      const depthTexture = new DepthTexture(resolution, resolution);
+      depthTexture.compareFunction = LessEqualCompare;
+      depthTexture.minFilter = depthTexture.magFilter = LinearFilter;
+      this.target = new WebGLRenderTarget(resolution, resolution, {depthTexture});
+    }
     this.camera.position.copy(focus).addScaledVector(direction,350);
     this.camera.lookAt(focus);this.camera.updateMatrixWorld(true);
     const projection = new Matrix4().set(0.5,0,0,0.5, 0,0.5,0,0.5, 0,0,0.5,0.5, 0,0,0,1)
@@ -133,7 +153,7 @@ if (slrrStaticEnabled > 0.5 && slrrStaticAvailable > 0.5) {
       renderer.setClearColor(0xffffff,1);renderer.setRenderTarget(this.target);renderer.clear();
       renderer.render(this.scene,this.camera);
       this.matrix.value.copy(projection);
-      this.texture.value=this.target.texture;this.available.value=1;
+      this.texture.value=this.target.depthTexture;this.available.value=1;
       this.focus=focus.clone();this.direction.copy(direction);this.revision=revision;this.updated=now;
     } finally {
       root.removeFromParent();parent?.add(root);
@@ -144,6 +164,7 @@ if (slrrStaticEnabled > 0.5 && slrrStaticAvailable > 0.5) {
   }
 
   reset() {
+    this.fallback.dispose();
     this.available.value=0;this.texture.value=null;this.focus=undefined;this.revision=-1;this.updated=-Infinity;
     this.target?.dispose();this.target=undefined;
     for (const entry of [...this.depths.values()]) entry.release();

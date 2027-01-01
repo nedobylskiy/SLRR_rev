@@ -3,6 +3,35 @@ import assert from 'node:assert/strict';
 import {BoxGeometry,Group,InstancedMesh,Matrix4,Mesh,MeshBasicMaterial,PerspectiveCamera,Vector3,Box3} from 'three';
 import {SceneVisibility} from '../src/render/scene-visibility';
 
+test('compact map pass restores the resident list and tracks repacked instances and parent motion',()=>{
+  const gate=new SceneVisibility(),map=new Group(),camera=new PerspectiveCamera(60,1,.1,1000);
+  const geometry=new BoxGeometry(),material=new MeshBasicMaterial();
+  const batch=new InstancedMesh(geometry,material,1),reserve=new InstancedMesh(geometry,material,1);
+  reserve.userData.streamAuxiliary=true;
+  const empty=new InstancedMesh(geometry,material,1);
+  empty.count=0;
+  map.add(empty,batch,reserve);
+  const resident=map.children;
+  const check=(expected:InstancedMesh[])=>{
+    gate.apply(camera,100,[]);
+    try {
+      gate.applyMap(map,camera,100);
+      assert.deepEqual(map.children,expected);
+    } finally { gate.restore(); }
+    assert.equal(map.children,resident);
+    assert.deepEqual(map.children,[empty,batch,reserve]);
+  };
+  batch.setMatrixAt(0,new Matrix4().makeTranslation(0,0,-10));
+  check([batch]);
+  batch.setMatrixAt(0,new Matrix4().makeTranslation(0,0,10));
+  batch.instanceMatrix.needsUpdate=true;
+  check([]);
+  map.position.z=-20;
+  check([batch]);
+  for(const mesh of [empty,batch,reserve])mesh.dispose();
+  geometry.dispose();material.dispose();
+});
+
 test('primary camera excludes offscreen and distant objects from color AND shadows, preserving simulation state',()=>{
   const scene=new Group(),geometry=new BoxGeometry(2,2,2),material=new MeshBasicMaterial(),gate=new SceneVisibility();
   const camera=new PerspectiveCamera(60,1,.1,1000);camera.lookAt(0,0,-1);

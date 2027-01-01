@@ -8,6 +8,40 @@ export class SceneVisibility {
   private localBounds=new WeakMap<Object3D,{children:number;version:number;count:number;box:Box3}>();
   private hidden:{object:Object3D;parent:Object3D}[]=[];
   private box=new Box3();
+  private readonly mapBounds=new WeakMap<InstancedMesh,{
+    version:number;count:number;geometry:InstancedMesh['geometry'];matrix:Matrix4;box:Box3
+  }>();
+  private readonly mapMatrix=new Matrix4();
+  private readonly submitted:Object3D[]=[];
+  private mapPass?:{root:Object3D;children:Object3D[]};
+
+  /** Stream batches are flat, with placements already in their instance buffers.
+   * Publish a compact list for the synchronous render passes. This avoids
+   * removing and re-adding hundreds of shadow reserves and visiting empty LODs. */
+  applyMap(root:Object3D,camera:Camera,range:number){
+    root.updateWorldMatrix(true,false);
+    const children=root.children;
+    this.mapPass={root,children};
+    for(const mesh of children){
+      if(!mesh.visible||mesh.userData.streamAuxiliary)continue;
+      if(mesh instanceof InstancedMesh && !mesh.userData.mergedStatic && !mesh.userData.globalFacadeBatch){
+        if(!mesh.count)continue;
+        if(mesh.matrixAutoUpdate)mesh.updateMatrix();
+        const matrix=this.mapMatrix.multiplyMatrices(root.matrixWorld,mesh.matrix);
+        let cached=this.mapBounds.get(mesh);
+        if(!cached||cached.version!==mesh.instanceMatrix.version||cached.count!==mesh.count||
+            cached.geometry!==mesh.geometry||!cached.matrix.equals(matrix)){
+          mesh.computeBoundingBox();
+          const box=mesh.boundingBox!.clone().applyMatrix4(matrix).expandByScalar(.5);
+          cached={version:mesh.instanceMatrix.version,count:mesh.count,geometry:mesh.geometry,matrix:matrix.clone(),box};
+          this.mapBounds.set(mesh,cached);
+        }
+        if(!this.frustum.intersectsBox(cached.box)||cached.box.distanceToPoint(camera.position)>range)continue;
+      }
+      this.submitted.push(mesh);
+    }
+    root.children=this.submitted;
+  }
   apply(camera:Camera,range:number,objects:Iterable<VisibilityObject>){
     this.restore();camera.updateWorldMatrix(true,false);
     this.frustum.setFromProjectionMatrix(this.projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
@@ -40,5 +74,13 @@ export class SceneVisibility {
       }
     }
   }
-  restore(){for(const {object,parent}of this.hidden){if(!object.parent)parent.add(object);object.visible=true;}this.hidden.length=0;}
+  restore(){
+    if(this.mapPass){
+      this.mapPass.root.children=this.mapPass.children;
+      this.mapPass=undefined;
+      this.submitted.length=0;
+    }
+    for(const {object,parent}of this.hidden){if(!object.parent)parent.add(object);object.visible=true;}
+    this.hidden.length=0;
+  }
 }
