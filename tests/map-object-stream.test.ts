@@ -654,3 +654,59 @@ test('far size cull drops objects under 4 px beyond 40 m and keeps near or large
   stream.setFarCullPixels(4);stream.screenHeight=3000;stream.update(focus,camera);assert.equal(stream.visible,2,'a taller screen draws it larger');
   stream.dispose();
 });
+
+test('bins and movable props are drawn only within 50 m; other props keep the full range',async()=>{
+  const parent=new Group(),stream=new MapObjectStream(parent,1000),focus=new Vector3();
+  const camera=new PerspectiveCamera(60,1,.1,2000);camera.lookAt(0,0,-1);camera.updateMatrixWorld();
+  const at=(z:number,movable=false)=>({matrix:new Matrix4().makeTranslation(0,0,-z),position:new Vector3(0,0,-z),movable});
+  const box=async()=>[new Mesh(new BoxGeometry(2,2,2),new MeshBasicMaterial())];
+  stream.add([at(20),at(120)],box,'bins');
+  stream.add([at(20,true),at(120,true)],box);
+  stream.add([at(20),at(120)],box,'small-props');
+  stream.update(focus,camera);await Promise.resolve();stream.update(focus,camera);
+  assert.equal(stream.visible,4,'bins and movable props at 120 m are left out; the sign at 120 m stays');
+  stream.setNearPropReach(0);stream.update(focus,camera);
+  assert.equal(stream.visible,6,'0 draws them at full range');
+  stream.dispose();
+});
+
+test('trees beyond the impostor distance become impostor instances; near trees stay meshes',async()=>{
+  const parent=new Group(),stream=new MapObjectStream(parent,1000),focus=new Vector3();
+  const camera=new PerspectiveCamera(60,1,.1,2000);camera.lookAt(0,0,-1);camera.updateMatrixWorld();
+  const at=(z:number)=>({matrix:new Matrix4().makeTranslation(0,0,-z),position:new Vector3(0,0,-z)});
+  let bakes=0,disposed=0;
+  stream.setImpostors(()=>{bakes++;return {geometry:new PlaneGeometry(1,1),material:new MeshBasicMaterial(),dispose:()=>{disposed++;}};},60);
+  stream.add([at(20),at(100),at(200)],async()=>[new Mesh(new BoxGeometry(2,8,2),new MeshBasicMaterial())],'trees');
+  stream.update(focus,camera);await Promise.resolve();stream.update(focus,camera);
+  const impostor=parent.children.find(child=>child.name.endsWith('/ impostor')) as InstancedMesh;
+  assert.equal(bakes,1);assert.ok(impostor,'the impostor batch is in the scene');
+  assert.equal(impostor.count,2,'the trees at 100 and 200 m are impostors');
+  assert.equal(stream.visible,1,'the tree at 20 m is still a mesh');
+  stream.setImpostorDistance(0);stream.update(focus,camera);
+  assert.equal(impostor.count,0);assert.equal(stream.visible,3,'impostors off: every tree is a mesh');
+  stream.dispose();assert.equal(disposed,1,'disposing the stream frees the baked atlas');
+});
+
+test('impostor categories cross-dissolve in a band where both batches draw, and the fade uniforms follow the settings',async()=>{
+  const parent=new Group(),stream=new MapObjectStream(parent,1000),focus=new Vector3();
+  const camera=new PerspectiveCamera(60,1,.1,2000);camera.lookAt(0,0,-1);camera.updateMatrixWorld();
+  const at=(z:number)=>({matrix:new Matrix4().makeTranslation(0,0,-z),position:new Vector3(0,0,-z)});
+  const uniforms=new Map<string,{value:{x:number;y:number;z:number;w:number;set(x:number,y:number,z:number,w:number):void}}>();
+  stream.setImpostorFade({uniform:category=>{let u=uniforms.get(category);if(!u){const value={x:0,y:0,z:0,w:0,set(x:number,y:number,z:number,w:number){Object.assign(value,{x,y,z,w});}};u={value};uniforms.set(category,u);}return u;}});
+  stream.setImpostors(()=>({geometry:new PlaneGeometry(1,1),material:new MeshBasicMaterial(),dispose:()=>{}}),60);
+  const box=async()=>[new Mesh(new BoxGeometry(1,4,1),new MeshBasicMaterial())];
+  stream.add([at(20),at(64),at(200)],box,'streetlights');
+  stream.add([at(10),at(30),at(48)],box,'bins');
+  stream.update(focus,camera);await Promise.resolve();
+  for(let i=0;i<3;i++)stream.update(focus,camera);
+  const impostors=parent.children.filter(child=>child.name.endsWith('/ impostor')) as InstancedMesh[];
+  assert.equal(impostors.length,2,'streetlights and bins both get impostors');
+  const counts=impostors.map(mesh=>mesh.count).sort();
+  assert.deepEqual(counts,[2,2],'64 m and 200 m lights; 30 m and 48 m bins');
+  assert.equal(stream.visible,4,'models: lights at 20 and 64 m (64 m is in the band), bins at 10 and 30 m');
+  assert.deepEqual({...uniforms.get('streetlights')!.value,set:undefined},{x:60,y:12,z:60,w:1e9,set:undefined});
+  assert.deepEqual({...uniforms.get('bins')!.value,set:undefined},{x:25,y:10,z:25,w:50,set:undefined},'bins swap at half their reach and fade out at it');
+  stream.setImpostorCategory('bins',false);
+  assert.deepEqual({...uniforms.get('bins')!.value,set:undefined},{x:40,y:10,z:1e9,w:1e9,set:undefined},'without impostors bin models fade out over the last band before 50 m');
+  stream.dispose();
+});

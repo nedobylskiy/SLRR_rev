@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { normalizePath, type Assets } from '../assets';
 import { renderMods, type RenderMods } from '../render/render-mods';
 import { ModOsdHost, type ModOsd } from '../osd/mod-osd';
+import { worldMods, type ModWorld } from '../render/world-mods';
 import { ENGINE_GAME_VERSION, gameVersionMatches, modRegistry, parseManifest, parseSettings,
   type ModManifest, type ModRegistry, type ModSettingValue } from './mod-settings';
 
@@ -19,6 +20,34 @@ export interface ModSettingsApi {
   define(settings: unknown[]): void;
 }
 
+/** A mod's saved data: any JSON value under a key of its own, kept in the browser's storage. */
+export interface ModStorageApi {
+  get<T = unknown>(key: string): T | undefined;
+  set(key: string, value: unknown): void;
+  remove(key: string): void;
+  keys(): string[];
+}
+
+/** localStorage for one mod (keys `slrr-mod-data:<mod>:<key>`); a page without storage keeps data in memory. */
+export function modStorage(id: string, storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'> | undefined = globalThis.localStorage): ModStorageApi {
+  const prefix = `slrr-mod-data:${id}:`, memory = new Map<string, string>();
+  const read = (key: string) => { try { return storage ? storage.getItem(prefix + key) : memory.get(key) ?? null; } catch { return memory.get(key) ?? null; } };
+  return {
+    get: key => { const text = read(key); if (text === null) return undefined; try { return JSON.parse(text); } catch { return undefined; } },
+    set: (key, value) => {
+      const text = JSON.stringify(value);
+      try { if (storage) storage.setItem(prefix + key, text); else memory.set(key, text); }
+      catch (error) { memory.set(key, text); throw new Error(`Mod ${id}: could not save ${key}: ${message(error)}`); }
+    },
+    remove: key => { memory.delete(key); try { storage?.removeItem(prefix + key); } catch { /* memory copy is gone */ } },
+    keys: () => {
+      const keys = new Set(memory.keys());
+      try { if (storage) for (let i = 0; i < storage.length; i++) { const key = storage.key(i); if (key?.startsWith(prefix)) keys.add(key.slice(prefix.length)); } } catch { /* only memory */ }
+      return [...keys].sort();
+    },
+  };
+}
+
 /** What a script mod receives: the game's Java VM, its method hooks and native registry. */
 export interface ScriptModApi {
   readonly jvm: SlrrJvm;
@@ -33,6 +62,10 @@ export interface ScriptModApi {
   readonly settings: ModSettingsApi;
   /** Text, rectangles, images and buttons over the game (src/osd/mod-osd.ts). */
   readonly osd: ModOsd;
+  /** Place the game's objects and cars in the loaded map, move them, edit mode with a gizmo (docs/script-mods.md, "The world"). */
+  readonly world: ModWorld;
+  /** Data the mod keeps between sessions (JSON values), per player like its settings. */
+  readonly storage: ModStorageApi;
   /** Textures, materials, shaders and per-frame updates of the renderer (docs/render-mods.md). */
   readonly render: RenderMods;
   /** The game's three.js: build materials and textures with this instance, not another copy. */
@@ -74,6 +107,7 @@ export async function loadScriptMods(jvm: SlrrJvm, assets: Assets, report: (leve
   renderMods.readFile = path => assets.read(path);
   renderMods.fileExists = path => assets.byPath.has(normalizePath(path));
   osdHost.clear(); osdHost.setFileReader(path => assets.read(path));
+  worldMods.reset();
   registry.reset();
   const fail = (id: string, text: string) => { registry.setState(id, 'failed', text); report('error', `Script mod ${id}: ${text}`); };
   const run = async (mod: unknown, manifest: ModManifest, folder: string) => {
@@ -91,7 +125,7 @@ export async function loadScriptMods(jvm: SlrrJvm, assets: Assets, report: (leve
       },
     };
     const api: ScriptModApi = { jvm, hooks: jvm.hooks, natives: jvm.natives, jv, nil, mod: id, manifest, settings, osd: osdHost.forMod(id),
-      render: renderMods, three: THREE, path: relative => folder + relative.replace(/^\.\//, ''), log: text => report('info', `[${id}] ${text}`) };
+      world: worldMods.forMod(id), storage: modStorage(id), render: renderMods, three: THREE, path: relative => folder + relative.replace(/^\.\//, ''), log: text => report('info', `[${id}] ${text}`) };
     try {
       await (mod as ScriptMod)(api);
       loaded.push(id); registry.setState(id, 'loaded');

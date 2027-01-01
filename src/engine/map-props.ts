@@ -51,8 +51,10 @@ export class MapProps {
       if(prop.body)changed(pose.clone().multiply(inverse));
     };
     // Keep the original frame only for first activation; waking keeps the settled pose.
-    const state=prop;
-    prop.refresh=publish;publish();this.removers.add(()=>state.remove());return state;
+    const state=prop,remover=()=>state.remove();
+    prop.refresh=publish;publish();this.removers.add(remover);
+    // A prop added later (an engine mod placing objects) can be taken away again on its own.
+    return Object.assign(state,{dispose:()=>{state.remove();this.active.delete(state);this.removers.delete(remover);}});
   }
   update(dt:number){
     if(!this.active.size){this.accumulator=0;return;}

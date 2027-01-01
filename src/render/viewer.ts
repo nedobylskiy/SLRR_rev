@@ -1,5 +1,7 @@
 import type {PaintStroke} from '../engine/paint-stroke';
 import { renderMods } from './render-mods';
+import { worldMods } from './world-mods';
+import { ParkedCars } from './parked-cars';
 import { advancePartFlap } from '../engine/part-flap';
 import {paintTargets} from './paint-targets';
 import {hasPaintSurface,isPaintSurface,paintSurfaceGeometry} from './paint-surface';
@@ -91,7 +93,8 @@ import { mapObjectPlacements, mapObjectSeed, mapRenderResource, mapRenderDaypart
 import { textureAlphaMode } from './texture-alpha';
 import { stockContainerTexture } from './stock-container-texture';
 import {mapObjectCategory,type MapObjectCategory} from './map-object-category';
-import { MapObjectStream, type StreamPlacement } from './map-object-stream';
+import { MapObjectStream, type StreamPlacement, type MapImpostorSource } from './map-object-stream';
+import { bakeMapImpostor, IMPOSTOR_CATEGORIES, MapImpostorFade } from './map-impostors';
 import { MapDebugView, type MapDebugLayer } from './map-debug-view';
 import { MapRoadDebug, type RoadDebugLayer } from './map-road-debug';
 import {MapPedestrianDebug,type PedestrianDebugLayer} from './map-pedestrian-debug';
@@ -349,6 +352,26 @@ export class Viewer {
     this.staticMapShadows.reset();this.vehicleReflections.reset();this.rayOcclusion.reset();this.gpuOcclusion.reset();
   }
   setMapTreesHidden(hidden:boolean){this.hideMapTrees=hidden;this.setMapObjectCategoryHidden('trees',hidden);}
+  /** Trees, streetlights and bins beyond this many metres are camera-facing impostors (map-impostors.ts); 0 keeps real models. */
+  private impostorDistance=60;
+  private readonly impostorKinds=new Set<MapObjectCategory>(IMPOSTOR_CATEGORIES);
+  private readonly impostorFade=new MapImpostorFade();
+  setImpostorDistance(metres:number){this.impostorDistance=metres;this.mapStream?.setImpostorDistance(metres);this.nextStreamUpdate=-Infinity;}
+  setImpostorCategory(category:MapObjectCategory,enabled:boolean){
+    if(enabled)this.impostorKinds.add(category);else this.impostorKinds.delete(category);
+    this.mapStream?.setImpostorCategory(category,enabled);this.nextStreamUpdate=-Infinity;
+  }
+  /** Bins and movable props are drawn only within this many metres; 0 draws them at full range. */
+  private nearPropReach=50;
+  setNearPropReach(metres:number){this.nearPropReach=metres;this.mapStream?.setNearPropReach(metres);this.nextStreamUpdate=-Infinity;this.staticMapShadows.reset();}
+  private bakeMapImpostor(meshes:readonly THREE.Mesh[],category:MapObjectCategory):MapImpostorSource|undefined{
+    const atlas=bakeMapImpostor(this.renderer,meshes,this.lighting.vertexColors.value);
+    if(!atlas)return undefined;
+    const material=this.impostorFade.createImpostorMaterial(atlas,category);
+    // No static shadow mask: the quad runs through the middle of the crown, where the model's own leaves shade it.
+    this.lighting.configureMaterial(material,false);
+    return {geometry:atlas.geometry,material,dispose:()=>{material.dispose();atlas.dispose();}};
+  }
   private sharedMapMaterials=true;
   private earlyMapCulling=true;
   setMapRenderProfile(optimized:boolean,tightFrustum=optimized){
@@ -390,6 +413,59 @@ export class Viewer {
   private updateCutoff(){this.mapDistanceCutoff.enabled.value=this.geometryCutoff&&!(this.inspection.enabled&&this.inspectResident)?1:0;}
   setGeometryCutoffEnabled(enabled:boolean){this.geometryCutoff=enabled;this.mapStream?.setGeometryCutoff(enabled);this.updateCutoff();}
   setGraphicsDiagnosticsEnabled(enabled:boolean){this.graphicsDiagnostics.enabled=enabled;this.profiler.setDetailedGpu(enabled);}
+  private worldModels=new WeakMap<Assets,Map<string,Promise<THREE.Group>>>();
+  private worldEditRestore?:{inspection:boolean;resident:boolean};
+  /** What engine mods' world (src/render/world-mods.ts) needs from the viewer. */
+  private worldModsHost():import('./world-mods').WorldHost{
+    return {
+      scene:this.scene,container:this.container,
+      camera:()=>this.inspection.enabled?this.inspection.camera:this.camera,
+      generation:()=>this.generation,
+      loadModel:(assets,pack,id)=>{
+        let cache=this.worldModels.get(assets);if(!cache){cache=new Map();this.worldModels.set(assets,cache);}
+        const key=`${normalizePath(pack)}:${id}`;let pending=cache.get(key);
+        if(!pending){
+          const generation=this.generation;
+          pending=(async()=>{
+            const model=await assets.modelForResource(pack,id),parsed=await parseScxAsync(await assets.read(model.path)),group=new THREE.Group();
+            // Not tied to one map: a placed object outlives the generation it was first loaded in.
+            const warnings=await this.append(parsed,assets,model.textures,group,generation,true,()=>true,undefined,undefined,false,THREE.DoubleSide);
+            if(!group.children.length)throw Error(warnings[0]??`Model ${pack}:0x${id.toString(16)} is empty`);
+            for(const part of group.children)if(part instanceof THREE.Mesh){part.geometry.scale(.01,.01,.01);part.castShadow=true;part.userData.staticMapCaster=false;}
+            return group;
+          })();
+          cache.set(key,pending);pending.catch(()=>cache!.delete(key));
+        }
+        return pending;
+      },
+      loadCar:async(assets,pack,id)=>{const template=await this.trafficTemplate(assets,{pack,id,weight:1});return {group:template.group,bounds:template.bounds,mass:template.mass,wheels:template.wheels};},
+      parkedCars:this.parkedCars,
+      loadCharacter:(assets,id)=>loadSkinnedCharacter(assets,async(bytes,path)=>{
+        const key=path.toLowerCase();let texture=this.javaCharacterTextures.get(key);
+        if(!texture){texture=this.texture(bytes,path);this.javaCharacterTextures.set(key,texture);texture.catch(()=>this.javaCharacterTextures.delete(key));}
+        return (await texture).clone();
+      },'humans.rpk',id),
+      vehicles:()=>{const bodies=this.parkedCars.bodies();if(this.trafficPeer)bodies.push(this.trafficPeer.body);for(const car of this.trafficCars)if(car.active)bodies.push(car.vehicle.body);return bodies;},
+      timeScale:()=>this.scriptTimeScale?.()??1,
+      timeOfDay:()=>this.timeOfDay(),
+      previewTimeOfDay:seconds=>{this.timeOfDayPreview=seconds;},
+      freeCamera:enabled=>{
+        if(enabled){
+          if(!this.worldEditRestore)this.worldEditRestore={inspection:this.inspection.enabled,resident:this.inspectResident};
+          const forward=this.camera.getWorldDirection(new THREE.Vector3()),target=this.camera.position.clone().addScaledVector(forward,12);
+          this.setInspectResidentEnabled(true);this.setInspectionCameraEnabled(true);
+          this.inspection.helpers.visible=false;this.inspection.controls.target.copy(target);this.inspection.controls.update();
+          // Java may hide the mouse on the viewport while driving (java-mouse.ts); the editor needs it.
+          this.inspection.surface.classList.add('world-editing');
+          return {camera:this.inspection.camera,surface:this.inspection.surface,controls:this.inspection.controls};
+        }
+        const restore=this.worldEditRestore;this.worldEditRestore=undefined;
+        this.inspection.surface.classList.remove('world-editing');
+        if(restore){this.setInspectionCameraEnabled(restore.inspection);this.setInspectResidentEnabled(restore.resident);}
+        return undefined;
+      },
+    };
+  }
   setInspectionCameraEnabled(enabled:boolean){this.inspectionManualOverride=true;this.inspection.replay=false;this.inspection.setEnabled(enabled,this.controls.target);if(enabled){this.inspection.camera.far=this.normalCameraFar;this.inspection.camera.updateProjectionMatrix();}this.mapStream?.setInspectResident(enabled&&this.inspectResident);this.updateCutoff();}
   setInspectResidentEnabled(enabled:boolean){this.inspectResident=enabled;this.mapStream?.setInspectResident(this.inspection.enabled&&enabled);this.updateCutoff();}
   resetInspectionCamera(){this.inspection.reset(this.controls.target);this.inspection.camera.far=this.normalCameraFar;this.inspection.camera.updateProjectionMatrix();}
@@ -415,7 +491,7 @@ export class Viewer {
     `Far plane: ${this.farPlaneEnabled?'on':'off'} · primary camera far ${this.camera.far.toFixed(1)} m`,
     `Auxiliary map caster instances (excluded from main color): ${this.mapStream?.auxiliaryVisible??0}`,
     this.lodInfo,
-    ...(this.mapStream?[this.mapStream.chunkInfo,this.mapStream.optimizationInfo,this.mapStream.treeInfo,this.mapStream.cachedCellInfo,this.mapStream.globalFacadeInfo]:[]),
+    ...(this.mapStream?[this.mapStream.chunkInfo,this.mapStream.optimizationInfo,this.mapStream.treeInfo,this.mapStream.impostorInfo,this.mapStream.cachedCellInfo,this.mapStream.globalFacadeInfo]:[]),
     ...this.rayOcclusion.lines(),...this.gpuOcclusion.lines(),
     ...(this.inspection.enabled?[`Observer camera · streamer/culling still use primary camera`,
       `Observer position: ${this.inspection.camera.position.toArray().map(n=>n.toFixed(2)).join(', ')} · far ${this.inspection.camera.far.toFixed(1)} m`,
@@ -449,7 +525,9 @@ export class Viewer {
   private driverCameraChassis?:EnginePart;
   private javaDrivers=new Map<number,{node:RenderObject;chassis:EnginePart;driver?:DriverIk;pending?:Promise<void>}>();
   private readonly vehiclePhysics=new VehiclePhysicsClient();
-  private readonly registerTrafficTickContacts=this.vehiclePhysics.setTickContacts(()=>this.trafficPeerContacts());
+  private readonly parkedCars=new ParkedCars();
+  private parkedPrevious?:number;
+  private readonly registerTrafficTickContacts=this.vehiclePhysics.setTickContacts(()=>{this.trafficPeerContacts();this.parkedCars.contacts(this.trafficPeer);});
   /**
    * Player against road traffic on every 120 Hz player physics tick. In the 60 Hz traffic loop the player had
    * already moved a whole rendered frame (≈1.9 m at 200 km/h and 30 fps), so a check per frame could skip a
@@ -547,6 +625,12 @@ export class Viewer {
   private scriptTimeScale?:()=>number;private ambientEffectsVolume?:()=>number;
   private mapAmbience?:MapAmbience;private ambientAudio?:AmbientAudio;
   private drivingTimeOfDay?: () => number;
+  /** A time of day an engine mod shows instead of the game clock (the world editor's preview); the game clock is not changed. */
+  private timeOfDayPreview?: number;
+  /** Seconds since midnight that the picture follows: a mod's preview, the driving game's clock, a Java scene's, or the map's sun. */
+  timeOfDay(): number {
+    return this.timeOfDayPreview ?? this.drivingTimeOfDay?.() ?? this.scriptTimeOfDay?.() ?? ((this.lighting?.direction.y ?? 1) < 0.1 ? 0 : 12 * 3600);
+  }
   setJavaSceneCamera(reader?: () => JavaSceneCamera | null, timeOfDay?: () => number, timeScale?:()=>number, soundVolume?:()=>number) {
     if (this.scriptCameraId !== undefined && !this.stopDriving) this.controls.enabled = true;
     this.scriptCamera = reader; this.scriptCameraId = undefined; this.scriptCameraPose=undefined;
@@ -741,7 +825,7 @@ export class Viewer {
   }
   constructor(private container: HTMLElement) {
     for(const root of [this.scene,this.model,this.javaRenderRoot])cacheUnchangedTransform(root,()=>this.stableTransforms);
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
     this.profiler = new FrameProfiler(this.renderer);
     this.graphicsDiagnostics=new GraphicsDiagnostics(this.renderer,this.profiler);
     this.rayOcclusion=new MapRaycastOcclusion(this.renderer);
@@ -767,6 +851,7 @@ export class Viewer {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.inspection=new InspectionCamera(container,this.camera);this.scene.add(this.inspection.helpers);
+    worldMods.attach(this.worldModsHost());
     this.scene.add(this.ambientLight);
     this.sunLight.position.set(3, 5, 4); this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
@@ -827,14 +912,17 @@ export class Viewer {
       this.profiler.record('Shared vehicle physics CPU',this.vehiclePhysics.workMs);
 
       this.profiler.measure('Map props CPU',()=>this.mapProps?.update(this.previousPropFrame===undefined?0:(now-this.previousPropFrame)/1000));this.previousPropFrame=now;
+      // Cars placed by engine mods: whole cars that sleep until the player (or another of them) hits them.
+      if(this.parkedCars.count)this.profiler.measure('Placed cars CPU',()=>{if(!this.vehiclePhysics.runsTickContacts)this.parkedCars.contacts(this.trafficPeer);this.parkedCars.update(this.parkedPrevious===undefined||(this.scriptTimeScale?.()??1)<=0?0:(now-this.parkedPrevious)/1000);});
+      this.parkedPrevious=now;
+      worldMods.update(now);
       this.profiler.measure('Driver IK CPU',()=>{this.driverIk?.update();
       for(const binding of this.javaDrivers.values())if(binding.driver){
         binding.driver.root.visible=this.driverCameraChassis!==binding.chassis&&(this.javaRenderNodes.get(binding.node.id)?.visible??false);
         binding.driver.update();
       }});
       this.profiler.measure('Traffic CPU',()=>this.updateTrafficTest(now));
-      const timeOfDay = this.drivingTimeOfDay?.() ?? this.scriptTimeOfDay?.()
-        ?? (this.lighting.direction.y < 0.1 ? 0 : 12 * 3600);
+      const timeOfDay = this.timeOfDay();
       const night = isNightTime(timeOfDay);
       this.lastNight=night;this.mapStream?.setNight(night);
       this.profiler.measure('Pedestrians CPU',()=>{
@@ -913,7 +1001,7 @@ export class Viewer {
           this.camera.position,this.lighting.direction,(this.mapStream?.shadowRevision??0)+(this.mapStream?.revision??0),now)));
         this.profiler.measure('Reflections CPU', () => this.graphicsDiagnostics.pass('Reflections',()=>this.vehicleReflections.update(this.renderer, this.scene,
           this.camera.position, [...this.proxies.values()], now)));
-      } finally {this.inspection.helpers.visible=this.inspection.enabled;if(this.mapRoadDebug)this.mapRoadDebug.root.visible=true;}
+      } finally {this.inspection.helpers.visible=this.inspection.enabled&&!this.worldEditRestore;if(this.mapRoadDebug)this.mapRoadDebug.root.visible=true;}
       for (const { group, offset } of this.javaSkyDomeNodes.values())
         group.position.copy(renderCamera.position).add(offset);
       if(this.sunFlare)this.sunFlare.position.copy(renderCamera.position).addScaledVector(this.lighting.direction,500);
@@ -979,6 +1067,7 @@ export class Viewer {
     this.javaRenderTemplates.clear();
     this.stopDriving?.(); this.carryVehicleRenders(); for(const part of this.suspensionSkins.keys())this.releaseSuspensionSkin(part); this.proxies.clear(); this.collisionMeshes.clear(); this.alphaModes.clear();
     this.mapAmbience?.dispose();this.mapAmbience=undefined;this.ambientAudio=undefined;
+    worldMods.mapCleared();
     this.mapProps?.dispose();this.mapProps=undefined;this.previousPropFrame=undefined;
     this.mapStream?.dispose(); this.mapStream = undefined;
     this.mapDebug?.dispose(); this.mapDebug = undefined;
@@ -1554,7 +1643,7 @@ export class Viewer {
     }
     this.trafficAudio?.setHidden(document.hidden);
     if(document.hidden){this.trafficPrevious=undefined;return;}
-    const time=this.drivingTimeOfDay?.()??this.scriptTimeOfDay?.()??(this.lighting.direction.y<.1?0:12*3600);
+    const time=this.timeOfDay();
     const peer=this.trafficPeer;
     const bodies=cars.map(car=>car.vehicle.body);if(peer)bodies.push(peer.body);
     const backgroundDrivers=this.trafficAgents?.available,staleDrivers=backgroundDrivers&&this.trafficAgents!.stale;
@@ -1657,7 +1746,7 @@ export class Viewer {
       },source.terrain?(point)=>source.terrain!.height(point.x,point.z,point.y+1):undefined,{count:this.pedestrianCount,radius:this.pedestrianRadius},this.pedestrianOffscreen);
       if(revision!==this.pedestrianCrowdRevision||mapRevision!==this.mapRoadRevision){crowd.dispose();return;}
       this.pedestrianCrowd=crowd;crowd.configure(this.pedestrianCount,this.pedestrianRadius);
-      crowd.root.visible=!isNightTime(this.drivingTimeOfDay?.()??this.scriptTimeOfDay?.()??43200);this.scene.add(crowd.root);
+      crowd.root.visible=!isNightTime(this.timeOfDay());this.scene.add(crowd.root);
       this.pedestrianCrowdStatus=`${crowd.count} walking pedestrians · experimental zone routing / curved transitions / car avoidance / contact ragdoll. Toggle again to respawn nearby.`;
     }catch(error){if(revision===this.pedestrianCrowdRevision)this.pedestrianCrowdStatus=String(error);}
   }
@@ -2156,6 +2245,7 @@ export class Viewer {
     const collision = new MapCollision(), terrain = new MapTerrain(collision);
     if (generation !== this.generation) return { loaded: 0, total: ids.length, triangles: 0, objects: 0, warnings, terrain, collision };
     this.mapAmbience?.dispose();this.ambientAudio=new AmbientAudio(assets,()=>this.ambientEffectsVolume?.()??1);this.mapAmbience=new MapAmbience(this.ambientAudio);this.ambientAudio.activate();
+    worldMods.mapCleared();
     this.mapProps?.dispose();this.mapProps=new MapProps(collision,terrain);this.previousPropFrame=undefined;
     this.mapStream?.dispose(); this.mapStreamFocus = undefined;
     this.rayOcclusion.reset();this.gpuOcclusion.reset();
@@ -2180,6 +2270,10 @@ export class Viewer {
     stream.setStaticBatching(this.staticBatching);
     stream.setLodLibrary(this.lodLibrary);stream.setAutoLod(this.autoMapLod);stream.setLodStrength(this.lodStrength);
     stream.setShaderWarmup(meshes=>this.warmShaders(meshes));
+    stream.setImpostorFade(this.impostorFade);
+    for(const category of IMPOSTOR_CATEGORIES)stream.setImpostorCategory(category,this.impostorKinds.has(category));
+    stream.setImpostors((meshes,category)=>this.bakeMapImpostor(meshes,category),this.impostorDistance);
+    stream.setNearPropReach(this.nearPropReach);
     stream.setTightFrustum(this.tightMapFrustum);
     for(const category of this.hiddenMapCategories)stream.setCategoryHidden(category,true);
     stream.setMaterialSharing(this.sharedMapMaterials);
@@ -2359,6 +2453,8 @@ export class Viewer {
       // Night variants keep per-part materials: the shared texture-array material has no self-illumination slot.
       const outputs=unifyBuildings&&isBuildingAlias(batch.alias)&&batch.daypart!=='night'&&wanted()?this.unifyBuildingParts(parts,warnings):parts;
       for(const part of outputs){
+        // Models of impostor categories thin out where their impostors take over (map-impostors.ts).
+        if(batch.category&&IMPOSTOR_CATEGORIES.includes(batch.category))for(const material of Array.isArray(part.material)?part.material:[part.material])this.impostorFade.configureModel(material,batch.category);
         part.userData.mapOcclusionRole=batch.movable||batch.category?'prop':'structure';
         if(batch.movable){part.userData.staticMapCaster=false;const materials=Array.isArray(part.material)?part.material:[part.material];part.castShadow=materials.some(m=>!m.transparent);}
       }
@@ -2376,6 +2472,7 @@ export class Viewer {
       if(this.mapRoadSource){this.mapRoadSource.terrain=terrain;this.mapRoadSource.collision=collision;}
       if(this.trafficTestEnabled)void this.restartTrafficTest();
       if(this.walkingPedestriansEnabled)void this.showWalkingPedestrians(true);
+      worldMods.mapReady({pack:packPath,assets,terrain,collision,props:this.mapProps,generation});
     }
     return { loaded, total: ids.length, triangles, objects, warnings, terrain, collision };
   }
@@ -2609,7 +2706,7 @@ export class Viewer {
         fakeRpm+=(850+speed*290/gear+Math.abs(input.throttle)*500-fakeRpm)*(1-Math.exp(-dt*5));
         voice.setActive(running);voice.update(car.body.position,fakeRpm,input.throttle);
       }
-      const lightMask=drivingLightMask(root.world.lightMask,!control.parked&&!!input.brake,car.suspension.mechanics?.gear===-1,running,this.drivingTimeOfDay?.()??this.scriptTimeOfDay?.()??((this.lighting?.direction.y??1)<.1?0:43200));
+      const lightMask=drivingLightMask(root.world.lightMask,!control.parked&&!!input.brake,car.suspension.mechanics?.gear===-1,running,this.timeOfDay());
       if(lightMask!==root.world.lightMask){root.world.lightMask=lightMask;this.syncWorldVisuals(root.world);}
       if(car.sleeping&&wasSleeping)return;
       wasSleeping=car.sleeping;
@@ -2914,7 +3011,7 @@ export class Viewer {
         const loose = [...crash.soft.values()].filter(part => !part.root && !part.part.parent);
         this.physicsWork = `Physics rate: ${crash.physicsFrequency} Hz · step ${(crash.physicsDt*1000).toFixed(3)} ms · ${crash.panelSolver==='ror'?'RoR beams / max 0.5 ms':'XPBD iterations '+XPBD_ITERATIONS}\nPhysics clock: ${crash.simulationTime.toFixed(3)} s / target ${crash.simulationTargetSeconds.toFixed(3)} s · pending ${(crash.simulationPendingSeconds*1000).toFixed(1)} ms · budget ${crash.maxPhysicsSteps} ticks\nPhysics ticks ${crash.timings.ticks} · active panel steps ${crash.timings.activePanels} · body refits ${crash.timings.surfaceUpdates}\nPhysics execution: ${this.vehiclePhysics.backend} · shared world ${this.vehiclePhysics.workMs.toFixed(1)} ms\nSoft-body solver: ${[...backends].join(' + ')} · sleeping debris ${loose.filter(part => part.activity.resting).length}/${loose.length}`;
       }
-      const timeOfDay = java?.timeOfDay?.() ?? (this.lighting.direction.y < 0.1 ? 0 : 12 * 3600);
+      const timeOfDay = this.timeOfDay();
       root.world.lightMask = drivingLightMask(root.world.lightMask, input.brake,
         crash instanceof Vehicle3D && crash.suspension.mechanics?.gear === -1,
         crash instanceof Vehicle3D && !!crash.suspension.mechanics?.running,

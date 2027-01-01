@@ -751,6 +751,31 @@ for(const [category,title,description] of [
   check.type='checkbox';label.prepend(check);label.title=`${description} Hide in all render passes; collision stays active.`;
   check.onchange=()=>viewer?.setMapObjectCategoryHidden(category,check.checked);mapDebugOptions.append(label);
 }
+const treeImpostorStorageKey='slrr.graphics.impostors.v2',nearPropsStorageKey='slrr.graphics.nearProps.v1',impostorKindsStorageKey='slrr.graphics.impostorKinds.v1';
+const treeImpostorLabel=textElement('label','Impostors beyond '),treeImpostorSelect=document.createElement('select');
+for(const [value,text] of [['0','off'],['40','40 m'],['60','60 m'],['100','100 m'],['150','150 m']]){const option=document.createElement('option');option.value=value;option.textContent=text;treeImpostorSelect.append(option);}
+treeImpostorLabel.append(treeImpostorSelect);mapDebugOptions.append(treeImpostorLabel);
+treeImpostorLabel.title='Far trees, streetlights and bins become one camera-facing quad each, prerendered from 16 directions. Models and impostors cross-dissolve on the GPU; shadows keep the real model.';
+try{treeImpostorSelect.value=localStorage.getItem(treeImpostorStorageKey)??'60';}catch{treeImpostorSelect.value='60';}
+if(!treeImpostorSelect.value)treeImpostorSelect.value='60';
+treeImpostorSelect.onchange=()=>{try{localStorage.setItem(treeImpostorStorageKey,treeImpostorSelect.value);}catch{ /* Settings stay for this session only. */ }viewer?.setImpostorDistance(Number(treeImpostorSelect.value));};
+let impostorKindsSaved:string[]=['trees','streetlights','bins'];
+try{const saved=localStorage.getItem(impostorKindsStorageKey);if(saved!==null)impostorKindsSaved=saved.split(',').filter(Boolean);}catch{ /* Defaults. */ }
+const impostorKindChecks:['trees'|'streetlights'|'bins',HTMLInputElement][]=[];
+for(const category of ['trees','streetlights','bins'] as const){
+  const label=textElement('label',`Impostor ${category}`),check=document.createElement('input');
+  check.type='checkbox';check.checked=impostorKindsSaved.includes(category);label.prepend(check);mapDebugOptions.append(label);
+  impostorKindChecks.push([category,check]);
+  check.onchange=()=>{
+    try{localStorage.setItem(impostorKindsStorageKey,impostorKindChecks.filter(([,c])=>c.checked).map(([k])=>k).join(','));}catch{ /* Settings stay for this session only. */ }
+    viewer?.setImpostorCategory(category,check.checked);
+  };
+}
+const nearPropsLabel=textElement('label','Bins / movable props only within 50 m'),nearPropsCheck=document.createElement('input');
+nearPropsCheck.type='checkbox';nearPropsLabel.prepend(nearPropsCheck);mapDebugOptions.append(nearPropsLabel);
+nearPropsLabel.title='Trash bins and objects that can be knocked over (cones, crates) are not drawn further than 50 m. Their physics is unchanged.';
+try{nearPropsCheck.checked=localStorage.getItem(nearPropsStorageKey)!=='off';}catch{nearPropsCheck.checked=true;}
+nearPropsCheck.onchange=()=>{try{localStorage.setItem(nearPropsStorageKey,nearPropsCheck.checked?'on':'off');}catch{ /* Settings stay for this session only. */ }viewer?.setNearPropReach(nearPropsCheck.checked?50:0);};
 const cachedCellsLabel=textElement('label','Precached object cells'),cachedCellsCheck=document.createElement('input');
 cachedCellsCheck.type='checkbox';cachedCellsLabel.prepend(cachedCellsCheck);mapDebugOptions.append(cachedCellsLabel);
 cachedCellsLabel.title='Experimental: prepare fixed instance buffers for trees and street furniture once; switch whole cells without per-object instance compaction. Buildings and roads retain ordinary streaming.';
@@ -1765,7 +1790,7 @@ async function openWorld(pack: string, id: number) {
   } catch (error) { if (request === sequence) { engineWorld?.dispose(); engineWorld = undefined; viewer?.clear(); status('Assembly error', true); el('details').textContent = String(error); } }
   finally { if (request === sequence) driveButton.disabled = false; }
 }
-try { viewer = new Viewer(el('viewport')); viewer.setDrivingHelping(drivingHelping); viewer.setUnifiedBuildingMaterials(unifiedBuildingsCheck.checked); viewer.setGlobalFacadeBatching(globalFacadesCheck.checked); viewer.setTrafficPhysicsRadius(Number(trafficRadiusSlider.value)); viewer.setTrafficSpawnRadius(Number(trafficSpawnSlider.value)); void viewer.setTrafficCount(Number(trafficCountSlider.value)); viewer.setLodStrength(Number(lodStrengthSlider.value)); showLodStrength(); viewer.setFramePacing(framePacingSelect.value as FramePacing); viewer.setMapFarCullPixels(Number(farCullInput.value)); postFxStore().subscribe(settings => viewer?.setPostProcessing(settings)); }
+try { viewer = new Viewer(el('viewport')); viewer.setDrivingHelping(drivingHelping); viewer.setUnifiedBuildingMaterials(unifiedBuildingsCheck.checked); viewer.setGlobalFacadeBatching(globalFacadesCheck.checked); viewer.setTrafficPhysicsRadius(Number(trafficRadiusSlider.value)); viewer.setTrafficSpawnRadius(Number(trafficSpawnSlider.value)); void viewer.setTrafficCount(Number(trafficCountSlider.value)); viewer.setLodStrength(Number(lodStrengthSlider.value)); showLodStrength(); viewer.setFramePacing(framePacingSelect.value as FramePacing); viewer.setMapFarCullPixels(Number(farCullInput.value)); viewer.setImpostorDistance(Number(treeImpostorSelect.value)); for(const [category,check] of impostorKindChecks)viewer.setImpostorCategory(category,check.checked); viewer.setNearPropReach(nearPropsCheck.checked?50:0); postFxStore().subscribe(settings => viewer?.setPostProcessing(settings)); }
 catch (e) { el('details').textContent = `WebGL unavailable: ${e}`; }
 
 function status(text: string, error = false) { el('state').textContent = text; el('state').classList.toggle('error', error); }
