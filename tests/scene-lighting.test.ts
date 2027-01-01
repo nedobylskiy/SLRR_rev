@@ -36,6 +36,7 @@ test('standard lighting avoids duplicate shadow-mask evaluation and cached night
   assert.ok(shader.fragmentShader.includes('if (slrrDynamicLighting < 0.5) { outgoingLight = diffuseColor.rgb * getShadowMask()'));
   assert.equal(shader.uniforms.slrrStaticHard, cache.hard);
   cache.hard.value = 1; assert.equal(shader.uniforms.slrrStaticHard.value, 1);
-  assert.match(shader.fragmentShader, /if \(slrrStaticHard > 0\.5\) \{\s*lit = step[^]*?\} else \{/);
+  assert.match(shader.fragmentShader, /if \(slrrStaticHard > 0\.5\) \{\s*lit = texture\(slrrStaticMap,[^;]+;\s*\} else \{/);
+  assert.equal(shader.fragmentShader.match(/texture\(slrrStaticMap,/g)?.length, 5);
   material.dispose(); cache.reset();
 });

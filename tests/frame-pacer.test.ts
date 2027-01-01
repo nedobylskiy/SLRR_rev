@@ -3,6 +3,16 @@ import assert from 'node:assert/strict';
 import {FramePacer,autoPacingLevels,pacingLevels,parseFramePacing} from '../src/render/frame-pacer';
 
 const REFRESH=1000/60;
+
+test('auto tolerates occasional streaming hitches and recovers despite isolated long frames',()=>{
+  const pacer=new FramePacer();
+  run(pacer,120,i=>i%5===0?22:11);
+  assert.equal(pacer.period,1);
+  run(pacer,90,()=>25);
+  assert.equal(pacer.period,2);
+  run(pacer,450,i=>i%25===0?45:11);
+  assert.equal(pacer.period,1);
+});
 /** A fixed-refresh display: a rendered frame taking `work` ms delays the next callback to the next vsync after it. */
 function run(pacer:FramePacer,frames:number,work:(i:number)=>number){
   let vsync=0,i=0;const rendered:number[]=[];

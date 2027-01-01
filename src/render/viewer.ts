@@ -548,7 +548,7 @@ export class Viewer {
   private sceneVisibility=new SceneVisibility();
   readonly framePacer=new FramePacer();
   setFramePacing(mode:FramePacing){this.framePacer.setMode(mode);}
-  private *visibilityObjects():Iterable<VisibilityObject>{
+  private *visibilityObjects(compactMap:boolean):Iterable<VisibilityObject>{
     const cars=[...this.javaRaces.values()].map(r=>r.car);
     if(this.trafficPeer)cars.push(this.trafficPeer);
     const bounds=new Map(cars.map(car=>[car.root,car.body.bounds.clone().applyMatrix4(car.body.matrix()).expandByScalar(.5)]));
@@ -557,6 +557,7 @@ export class Viewer {
     for(const [id,object]of this.javaRenderNodes)if(!this.javaSkyDomeNodes.has(id))yield {object};
     for(const binding of this.javaDrivers.values())if(binding.driver)yield {object:binding.driver.root};
     if(this.pedestrianCrowd)yield* this.pedestrianCrowd.visibilityObjects();
+    if(compactMap)return;
     for(const object of [...this.staticMapRoot?.children??[]]){
       if(object.userData.globalFacadeBatch||object.userData.mergedStatic)continue;
       yield {object,exclude:!!object.userData.streamAuxiliary};
@@ -989,7 +990,12 @@ export class Viewer {
       // The observer shows primary-camera culling; only the explicit resident
       // inspection switch bypasses it. Keep the filter active for ALL passes.
       if(!(this.inspection.enabled&&this.inspectResident))
-        this.profiler.measure('Scene visibility CPU',()=>this.sceneVisibility.apply(this.camera,this.mapStream?this.mapStreamRange:Infinity,this.visibilityObjects()));
+        this.profiler.measure('Scene visibility CPU',()=>{
+          const range=this.mapStream?this.mapStreamRange:Infinity;
+          const compactMap=!this.rayOcclusion.enabled&&!this.gpuOcclusion.enabled;
+          this.sceneVisibility.apply(this.camera,range,this.visibilityObjects(compactMap));
+          if(compactMap&&this.staticMapRoot)this.sceneVisibility.applyMap(this.staticMapRoot,this.camera,range);
+        });
       // Pedestrians load lazily; tracking an already tracked mount is a map lookup.
       if(this.pedestrianCrowd)for(const mount of this.pedestrianCrowd.mounts)this.vehicleLod.track(mount,1,{skinned:true});
       this.profiler.measure('Vehicle LOD CPU',()=>this.vehicleLod.update(this.camera.position,this.lodReachDistance));
@@ -1006,7 +1012,7 @@ export class Viewer {
         group.position.copy(renderCamera.position).add(offset);
       if(this.sunFlare)this.sunFlare.position.copy(renderCamera.position).addScaledVector(this.lighting.direction,500);
       this.gpuOcclusion.observerView=this.inspection.enabled;
-      this.gpuOcclusion.setDynamicObjects(this.camera,this.trafficCars.filter(car=>car.active).map(car=>({
+      if(this.gpuOcclusion.enabled)this.gpuOcclusion.setDynamicObjects(this.camera,this.trafficCars.filter(car=>car.active).map(car=>({
         object:car.group,bounds:car.vehicle.body.bounds.clone().applyMatrix4(car.vehicle.body.matrix()).expandByScalar(1),
         padding:Math.max(1,car.vehicle.body.velocity.length()*(this.gpuOcclusion.intervalFrames/60+.1)),
       })),this.inspection.enabled&&this.inspectResident);
