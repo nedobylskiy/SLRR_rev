@@ -4,12 +4,13 @@ import { spawn } from 'node:child_process';
 import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import ffmpegPath from 'ffmpeg-static';
-import { gameRoot, walk, relativeGamePath, safeGamePath } from './tools/game-files';
+import { gameRoot, walk, relativeGamePath, safeGamePath, walkMods, safeModPath, isModPath } from './tools/game-files';
 
 const audioTypes: Record<string, string> = { '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav' };
 const allowed = new Set(['.rpk', '.rdb', '.scx', '.scy', '.bon', '.skl', '.matrixdata', '.class', '.java', '.cfg', '.tex', '.ptx', '.dds', '.png', '.jpg', '.jpeg', '.tga', '.bmp', '.trc', '.walk', '.rest', ...Object.keys(audioTypes)]);
+// Engine mods (tools/game-files.ts modsRoot) may also hold their scripts and data.
+const modAllowed = new Set([...allowed, '.js', '.mjs', '.json']);
 function gameAssets(): Plugin {
-  let index: Promise<{ path: string; size: number }[]> | undefined;
   const videos = new Map<string, Promise<Buffer>>();
   function browserVideo(requested: string) {
     let video = videos.get(requested);
@@ -36,6 +37,21 @@ function gameAssets(): Plugin {
   return {
     name: 'local-slrr-assets',
     configureServer(server) {
+      // The online page's copy of the engine mods (see publishedMods), served raw in development so a
+      // game folder opened in the browser gets them the same way.
+      server.middlewares.use('/mods', async (req, res, next) => {
+        try {
+          const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+          if (url.pathname === '/index.json') {
+            const list = await Promise.all((await walkMods()).filter(m => modAllowed.has(path.extname(m.file).toLowerCase()))
+              .map(async m => ({ path: m.path, size: (await stat(m.file)).size })));
+            res.setHeader('Content-Type', 'application/json'); res.setHeader('Cache-Control', 'no-store'); res.end(JSON.stringify(list)); return;
+          }
+          const f = await safeModPath('mods' + decodeURIComponent(url.pathname));
+          if (!modAllowed.has(path.extname(f).toLowerCase())) { next(); return; }
+          res.setHeader('Content-Type', 'application/octet-stream'); res.setHeader('Cache-Control', 'no-store'); res.end(await readFile(f));
+        } catch { next(); }
+      });
       server.middlewares.use('/api/game', async (req, res) => {
         if (req.method !== 'GET') { res.statusCode = 405; res.end(); return; }
         const host = req.headers.host ?? '';
@@ -47,12 +63,15 @@ function gameAssets(): Plugin {
           const url = new URL(req.url ?? '/', 'http://127.0.0.1');
           res.setHeader('Cache-Control', 'no-store');
           if (url.pathname === '/index') {
-            index ??= walk(gameRoot).then(files => Promise.all(files.map(async f => {
+            // Walked on every page load (well under a second): files added while the server runs, such
+            // as a new mod in mods/, show up after a reload. mods/ comes from the engine's own folder.
+            const game = (await walk(gameRoot)).filter(f => !isModPath(relativeGamePath(f))).map(async f => {
               const relative = relativeGamePath(f);
               const readable = allowed.has(path.extname(f).toLowerCase()) || relative.toLowerCase().startsWith('save/') || relative.toLowerCase() === 'streetlegal_redline.exe';
               return { path: relative, size: readable ? (await stat(f)).size : 0 };
-            })));
-            res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(await index));
+            });
+            const mods = (await walkMods()).map(async m => ({ path: m.path, size: modAllowed.has(path.extname(m.file).toLowerCase()) ? (await stat(m.file)).size : 0 }));
+            res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(await Promise.all([...game, ...mods])));
           } else if (url.pathname === '/video' || url.pathname === '/menu-video') {
             const hd = 'data/Fmv/background_motion_HD.avi';
             const sd = 'data/Fmv/background_motion.avi';
@@ -61,6 +80,11 @@ function gameAssets(): Plugin {
               : url.searchParams.get('path') ?? '';
             const video = await browserVideo(requested);
             res.setHeader('Content-Type', 'video/webm'); res.setHeader('Content-Length', video.length); res.end(video);
+          } else if (url.pathname === '/file' && isModPath(url.searchParams.get('path') ?? '')) {
+            const f = await safeModPath(url.searchParams.get('path') ?? '');
+            if (!modAllowed.has(path.extname(f).toLowerCase())) { res.statusCode = 403; res.end(`Unsupported mod file type: ${path.extname(f)}`); return; }
+            if ((await stat(f)).size > 128 * 1024 * 1024) throw new Error('File exceeds 128 MiB browser import limit');
+            res.setHeader('Content-Type', 'application/octet-stream'); res.end(await readFile(f));
           } else if (url.pathname === '/file') {
             const f = await safeGamePath(url.searchParams.get('path') ?? '');
             if (!allowed.has(path.extname(f).toLowerCase()) && !relativeGamePath(f).toLowerCase().startsWith('save/') && relativeGamePath(f).toLowerCase() !== 'streetlegal_redline.exe') {
@@ -91,8 +115,26 @@ function gameAssets(): Plugin {
     }
   };
 }
+/** The web build publishes the engine mods next to the page, with mods/index.json listing them:
+ * the online page downloads them for a game folder opened in the browser (src/runtime/online-mods.ts). */
+function publishedMods(): Plugin {
+  return {
+    name: 'slrr-published-mods',
+    apply: 'build',
+    async generateBundle() {
+      const list: { path: string, size: number }[] = [];
+      for (const m of await walkMods()) {
+        if (!modAllowed.has(path.extname(m.file).toLowerCase())) continue;
+        const source = await readFile(m.file);
+        this.emitFile({ type: 'asset', fileName: m.path, source });
+        list.push({ path: m.path, size: source.length });
+      }
+      this.emitFile({ type: 'asset', fileName: 'mods/index.json', source: JSON.stringify(list) });
+    },
+  };
+}
 export default defineConfig(({ mode }) => ({
-  plugins: [gameAssets()],
+  plugins: [gameAssets(), publishedMods()],
   // `vite build --mode touch` (npm run build:web:touch) or SLRR_TOUCH=1 turns the
   // experimental on-screen driving controls on by default
   // (src/render/touch-driving.ts); ?touch=1 / ?touch=0 override at runtime.

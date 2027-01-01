@@ -326,6 +326,25 @@ test('four ray springs settle, then a ramp makes the car airborne and an offset 
   assert.ok(minUp < -0.8); assert.ok(demo.body.position.toArray().every(Number.isFinite)); world.dispose();
 });
 
+test('a loose panel shoved along the road throws friction sparks until it slows down', () => {
+  const { world, demo, hood } = setup();
+  demo.disableObstacle(); world.detach(hood); demo.panel.mounts.forEach(m => { m.broken = true; });
+  for (let i = 0; i < demo.panel.positions.length; i += 3) { demo.panel.positions[i] += 5; demo.panel.positions[i + 1] += 2; }
+  const state = demo.soft.get(hood)!;
+  for (let tick = 0; tick < 6 * 240 && !state.activity.resting; tick++) demo.advance(1 / 240, neutral);
+  assert.equal(state.activity.resting, true);
+  const free = state.activity.freeBody!;
+  free.impulse(new Vector3(free.mass * 10, 0, 0));
+  const scrapes: import('../src/engine/spark-cue').SparkCue[] = [];
+  let frames = 0;
+  for (let tick = 0; tick < 2 * 240; tick++) { demo.advance(1 / 240, neutral); if (demo.sparkCues.length) frames++; scrapes.push(...demo.sparkCues); }
+  assert.ok(frames > 5, `the slide sparks over several frames: ${frames}`);
+  assert.ok(scrapes.every(cue => cue.closing < 3 && cue.slide.length() > 4), 'friction, not an impact');
+  assert.ok(scrapes.some(cue => cue.slide.x > 4), 'sparks follow the slide');
+  assert.ok(scrapes.every(cue => cue.point.x > 2), 'they come from the panel, not the car');
+  world.dispose();
+});
+
 test('a headlight separates as a rigid part and reset restores the same full assembly', () => {
   const { world, root, hood, door, lamp, demo } = setup(), count = world.parts.size; demo.reset(50 / 3.6);
   for (let i = 0; i < 480; i++) demo.advance(1 / 240, neutral);
@@ -958,9 +977,13 @@ test('60 km/h frontal impact against an SCX map wall permanently crumples hood a
   const {demo,root,bumper}=setup(false,undefined,120,map,true),shell:number[]=[];
   for(const x of [-.85,.85])for(const y of [-.55,.6])for(const z of [-2.1,2.1])shell.push(x,y,z);
   demo.register(root,shell,[]);demo.disableObstacle();demo.reset(60/3.6);
-  let hit=false;for(let i=0;i<120;i++){demo.advance(1/120,neutral);hit ||= (demo.collisionCue?.speed??0)>10;}
+  let hit=false;const sparks:import('../src/engine/spark-cue').SparkCue[]=[];
+  for(let i=0;i<120;i++){demo.advance(1/120,neutral);hit ||= (demo.collisionCue?.speed??0)>10;sparks.push(...demo.sparkCues);}
   const hood=demo.panel,front=demo.soft.get(bumper!)!.panel;
   assert.ok(hit,'the real map wall was reached at speed');
+  assert.ok(sparks.length>0,'the wall hit throws sparks');
+  const hardest=sparks.reduce((a,b)=>b.strength>a.strength?b:a);
+  assert.ok(Math.abs(hardest.normal.z)>.9&&hardest.closing>10,`hardest spark contact faces the wall: ${hardest.normal.toArray()} at ${hardest.closing}`);
   assert.ok(hood.permanentDamage>0,`hood must retain deformation accumulated before release: ${hood.permanentDamage}`);
   assert.ok(front.permanentDamage>0,`bumper must retain deformation accumulated before release: ${front.permanentDamage}`);
   const shape=hood.captureDamage(demo.hood.matrix());

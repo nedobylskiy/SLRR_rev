@@ -68,3 +68,41 @@ candidates exist but the hidden-result list happens to be empty.
 The optical billboard uses perspective attenuation and compensates parent scale.
 It cannot retain a constant screen footprint at arbitrarily large inspection-camera
 distances: doing so inflated its world-space footprint. At a distance it shrinks.
+
+
+## Traffic headlight light pools
+
+Traffic cars have no scene lights: dozens of SpotLights would cost per-pixel lighting and, worse,
+recompile every lit material whenever their number changes. Instead each traffic car carries one flat
+mesh on the ground ahead of it ([light-pool.ts](../src/render/light-pool.ts)) that projects the
+original beam textures per pixel, the way the original lit the road with textures:
+
+- `attv_texture` (stock `cars/racers/textures/light_beams/attV.ptx`, 256×256) is the beam pattern as
+  seen from the lamp: a bright lower band with dim spill above, slightly asymmetric like a low beam.
+- `atth_texture` (stock `attH.dds`, 256×4) is the distance profile: about 0.8 near the lamp, falling
+  to 0.4 at 70% of the range and cut to a faint tail at 78%.
+
+Stock traffic lamps are flare-only resources (no `spot` type, no beam textures, direction `0 0 1`,
+cone π). Front white channel-4 lamps therefore get the racers' standard low beam (`cars/racers.rpk`
+spot lamps: these textures, phi 2.22, range 80, diffuse 0.7). The outermost left and right lamps form
+the pair.
+
+The pattern is mapped over ±50° horizontally and ±24° vertically, not over the full 127° cone: over
+the full cone its bright band would land under the bumper, while here it lies on the road about
+2–10 m ahead of lamps at bumper height. The range is scaled to the 32 m pool so the profile's cut
+falls inside the mesh, and the light eases in over the first metres, out before the cut, and towards
+the sides. It is blended as `dst · (1 + light)`: the surface's own colour is lit, so dark asphalt
+stays dark and road markings light up. On the plain canvas this at most doubles a pixel; through the
+post-processing float target it can brighten further.
+
+The pool is a 7×10 grid (rows closer together near the lamps) draped over the road: each vertex
+takes the map terrain height under it (looking from 2 m above, so a road climbing ahead is found),
+5 cm up, and goes back to the car frame where the lamps project. A road rising ahead therefore
+catches more light, as it should. Draping runs on the CPU only while the pool is lit, within 160 m
+of the camera, and after the car has moved 30 cm or turned; vertices with no ground below keep their
+flat height. Each car owns its grid (70 vertices); the material is shared by every car of a model.
+
+The pool follows CFG channel 4 like the lamp sprites (night, engine running) and is one transparent
+draw per visible car. Limits: it lights only the ground, so walls and other cars stay unlit; between
+grid vertices (about 3.5 m across, 1–6 m along) a sharp kerb is smoothed over. The player's car keeps
+its real SpotLights.

@@ -98,6 +98,7 @@ Requires Node.js 22.12+ (tested on 24). A Chromium-based browser is
 recommended.
 
 ```powershell
+git submodule update --init   # packages/slrr-jvm (SLRR-JVM); or clone with --recursive
 npm ci
 npm run dev
 ```

@@ -8,10 +8,25 @@ import { RigidBody3D } from './rigid-body-3d';
 import { handbrakeEffort, type DrivingInput } from './driving-demo';
 import { MechanicalSystem } from './mechanical-system';
 import type { TireSurface } from './map-terrain';
+/** A tyre stands on its tread only while its suspension axis points down this much (-y, about 66
+ * degrees of tilt). Further over it lies on its sidewall: its ray and bump stop measured straight
+ * down from the hub would put the "tread" deep in the road and throw a car lying on its side
+ * upwards by a decimetre in one tick. The body hull carries the car there. */
+const TYRE_SUPPORT_DOWN = -0.4;
+/** How far below its hub a tyre reaches: its radius, times the cosine of its roll (camber) against
+ * the vertical. `axle` is the wheel's spin axis in world space. Upright this is the radius; a car
+ * leaning on two wheels does not have a full radius of rubber under each hub. */
+export function tyreReach(radius: number, axle: Vector3) {
+  return radius * Math.sqrt(Math.max(0, 1 - axle.y * axle.y / axle.lengthSq()));
+}
 import { DEFAULT_TIRE_MODEL, tireForces, type TireModelSettings } from './tire-model';
 import type { WheelRefState } from '../runtime/wheel-ref-native';
 import { applyExperimentalHubPose } from './hub-geometry';
 import { HOST_WHEEL_INERTIA } from './wheel-inertia';
+/** Ground probes ahead of and behind the axle, as fractions of the tyre radius, spaced so that
+ * each one further out sits another 7% of the radius higher on the tyre arc: a curb edge raises
+ * the wheel in even steps of about 2 cm instead of a few big ones. */
+const TYRE_PROBES = Array.from({ length: 8 }, (_, i) => Math.sqrt(1 - (1 - .07 * (i + 1)) ** 2)).flatMap(o => [o, -o]);
 
 export interface Terrain { queryProfile?:CpuWorkProfile; height(x: number, z: number, fromY?: number): number; normal(x: number, z: number, fromY?: number): Vector3; mayReach?(bounds: Box3): boolean; sample?(x: number, z: number, fromY?: number): { height: number; normal: Vector3; surface: TireSurface } | undefined }
 export interface TireContactState { contact: boolean; force: number; contactPoint: Vector3; contactNormal: Vector3; forward: Vector3; slipSpeed: number; lateralSpeed: number; slip: number; surface: TireSurface }
@@ -33,6 +48,23 @@ export class TestTerrain implements Terrain {
 }
 export class Suspension3D {
   readonly workProfile=new CpuWorkProfile();
+  /** Ground height a round tyre rests on: the highest of the ground under the axle and the
+   * ground ahead and behind within the tyre radius, each lowered by the arc of the tyre there.
+   * A single probe under the axle would see a curb only once the axle is over its edge and then
+   * jump by the full curb height in one tick; this way the wheel rolls up the edge over roughly
+   * its radius of travel, as a real tyre does. */
+  private tyreGround(center: number, hard: Vector3, forward: Vector3, radius: number): number {
+    const fx = forward.x, fz = forward.z, flat = Math.hypot(fx, fz);
+    if (flat < 1e-6) return center;
+    let best = center;
+    for (const offset of TYRE_PROBES) {
+      const d = offset * radius / flat, h = this.terrain.height(hard.x + fx * d, hard.z + fz * d, hard.y);
+      if (h <= -999) continue;
+      const rest = h - radius * (1 - Math.sqrt(1 - offset * offset));
+      if (rest > best) best = rest;
+    }
+    return best;
+  }
   private terrainQuery<T>(name:string,work:()=>T):T{
     const profile=this.workProfile;if(!profile.enabled)return work();
     const previous=this.terrain.queryProfile;this.terrain.queryProfile=profile;
@@ -113,12 +145,13 @@ export class Suspension3D {
         alignment.multiply(new Matrix4().makeRotationFromEuler(new Euler(pitch,yaw,roll,'YXZ')));
       }
       const down = new Vector3(0, -1, 0).transformDirection(alignment).applyQuaternion(this.body.orientation);
+      const reach = tyreReach(w.radius, new Vector3(1, 0, 0).transformDirection(alignment).applyQuaternion(this.body.orientation));
       const hard = w.hardpoint.clone().applyMatrix4(frame), sag = Math.min(w.bump * 0.4, 0.04);
       const k = w.originalTyre?.force ? w.originalTyre.force * support : this.mechanics ? this.mechanics.spring(index) : this.springMass * 9.81 / count / sag;
       const damping = w.originalTyre?.damping[0] ? w.originalTyre.damping[0] * support : this.mechanics ? this.mechanics.damper(index) : 2 * 0.75 * Math.sqrt(k * this.springMass / count);
       let length = w.rest + w.droop;
-      let groundHeight = this.terrainQuery("height",()=>this.terrain.height(hard.x, hard.z, hard.y));
-      if (down.y < -0.05) {
+      let groundHeight = this.terrainQuery("height",()=>this.tyreGround(this.terrain.height(hard.x, hard.z, hard.y), hard, chassisForward, w.radius));
+      if (down.y < TYRE_SUPPORT_DOWN) {
         if (groundHeight > -999) {
           // Reject near-vertical upward jumps from overlapping map meshes. Real ramps remain
           // supported, while a bad triangle cannot kick the wheel through its full travel.
@@ -126,10 +159,10 @@ export class Suspension3D {
           if (Number.isFinite(distance)) groundHeight = Math.min(groundHeight, w.supportHeight! + distance * 2.2 + 0.04);
           w.supportHeight = groundHeight; w.supportX = hard.x; w.supportZ = hard.z;
         }
-        const ray = (hard.y - groundHeight - w.radius) / -down.y;
+        const ray = (hard.y - groundHeight - reach) / -down.y;
         length = ray;
       }
-      w.contact = w.part.parent === this.root && w.part.condition > 0 && w.mountCondition > 0 && support > 0 && length < w.rest + w.droop && down.y < -0.05; w.length = Math.max(w.rest - w.bump, Math.min(w.rest + w.droop, length)); w.force = w.slipSpeed = w.lateralSpeed = 0;
+      w.contact = w.part.parent === this.root && w.part.condition > 0 && w.mountCondition > 0 && support > 0 && length < w.rest + w.droop && down.y < TYRE_SUPPORT_DOWN; w.length = Math.max(w.rest - w.bump, Math.min(w.rest + w.droop, length)); w.force = w.slipSpeed = w.lateralSpeed = 0;
       if (w.contact) {
         const patch = hard.clone().addScaledVector(down, length).add(new Vector3(0, -w.radius, 0));
         const terrainHit = this.terrain.sample?this.terrainQuery("patch_sample",()=>this.terrain.sample!(patch.x,patch.z,hard.y)):undefined;
@@ -209,8 +242,8 @@ export class Suspension3D {
    * rendered wheel on a curb entered during that tick. At full compression the
    * bump stop also constrains the chassis, rather than leaving a tyre underground. */
   resolveGroundContacts() {
-    const contacts: {wheel:Suspension3D['wheels'][number];down:Vector3;hardOffset:Vector3;stopOffset:Vector3;height:number;normal:Vector3;x:number;z:number}[]=[];
-    const frame=this.body.matrix();
+    const contacts: {wheel:Suspension3D['wheels'][number];down:Vector3;hardOffset:Vector3;stopOffset:Vector3;stopLocal:Vector3;hardLocal:Vector3;downLocal:Vector3;height:number;normal:Vector3;x:number;z:number;reach:number}[]=[];
+    const frame=this.body.matrix(),forward=new Vector3(0,0,-1).applyQuaternion(this.body.orientation);
     for(const [index,wheel] of this.wheels.entries()){
       const support=this.mechanics?.support(index)??1;
       if(wheel.part.parent!==this.root||wheel.part.condition<=0||wheel.mountCondition<=0||support<=0)continue;
@@ -218,11 +251,12 @@ export class Suspension3D {
       const alignment=wheel.damage.clone().multiply(new Matrix4().makeRotationZ((index%2?-1:1)*failure*.4));
       if(wheel.originalTyre){const [yaw,pitch,roll]=wheel.originalTyre.orientation;alignment.multiply(new Matrix4().makeRotationFromEuler(new Euler(pitch,yaw,roll,'YXZ')));}
       const down=new Vector3(0,-1,0).transformDirection(alignment).applyQuaternion(this.body.orientation);
-      if(down.y>=-.05)continue;
+      if(down.y>=TYRE_SUPPORT_DOWN)continue;
+      const reach=tyreReach(wheel.radius,new Vector3(1,0,0).transformDirection(alignment).applyQuaternion(this.body.orientation));
       const hard=wheel.hardpoint.clone().applyMatrix4(frame);
       const center=hard.clone().addScaledVector(down,wheel.length);
       const hit=this.terrain.sample?this.terrainQuery('bump_stop_sample',()=>this.terrain.sample!(center.x,center.z,hard.y)):undefined;
-      const height=this.terrain.sample?(hit?.height??-1000):this.terrain.height(center.x,center.z,hard.y);
+      const height=this.tyreGround(this.terrain.sample?(hit?.height??-1000):this.terrain.height(center.x,center.z,hard.y),center,forward,wheel.radius);
       if(height<=-999)continue;
       // Keep the existing overlapping-deck guard for large, unreachable jumps.
       // Ordinary road/curb steps must use the real surface, never a lowered copy.
@@ -230,28 +264,32 @@ export class Suspension3D {
       const normal=hit?.normal??this.terrain.normal(center.x,center.z,hard.y);
       if(normal.y<=.05)continue;
       const hardOffset=hard.sub(this.body.position),stopOffset=hardOffset.clone().addScaledVector(down,wheel.rest-wheel.bump);
-      stopOffset.y-=wheel.radius;
-      contacts.push({wheel,down,hardOffset,stopOffset,height,normal,x:center.x,z:center.z});
+      stopOffset.y-=reach;
+      const inverse=this.body.orientation.clone().invert();
+      contacts.push({wheel,down,hardOffset,stopOffset,stopLocal:stopOffset.clone().applyQuaternion(inverse),hardLocal:hardOffset.clone().applyQuaternion(inverse),downLocal:down.clone().applyQuaternion(inverse),height,normal,x:center.x,z:center.z,reach});
     }
-    // Contacts change translation/momentum, not orientation, during this solve.
+    // A bottomed-out wheel pushes the chassis out of the ground at its own corner: the correction
+    // rotates the body as well as lifting it, so a front wheel mounting a curb tips the nose up
+    // rather than lifting the rear wheels off the road with it.
     const point=new Vector3();
     for(let iteration=0;iteration<4;iteration++)for(const c of contacts){
-      point.copy(this.body.position).add(c.stopOffset);
+      point.copy(c.stopLocal).applyQuaternion(this.body.orientation).add(this.body.position);
       const height=c.height-(c.normal.x*(point.x-c.x)+c.normal.z*(point.z-c.z))/c.normal.y;
       const depth=(height-point.y)*c.normal.y;
-      if(depth>.001)this.body.contact(point,c.normal,depth,0,0);
+      if(depth>.001){this.body.contact(point,c.normal,depth,0,0,false);this.body.pushOut(point,c.normal,Math.max(0,depth-.001)*.6);}
     }
     for(const c of contacts){
-      const hard=point.copy(this.body.position).add(c.hardOffset);
+      c.down.copy(c.downLocal).applyQuaternion(this.body.orientation);
+      const hard=point.copy(c.hardLocal).applyQuaternion(this.body.orientation).add(this.body.position);
       // Intersect the current suspension axis with the sampled support plane.
       const denominator=-c.down.dot(c.normal);
       if(denominator<=.05)continue;
-      const length=((hard.x-c.x)*c.normal.x+(hard.y-c.wheel.radius-c.height)*c.normal.y+(hard.z-c.z)*c.normal.z)/denominator;
+      const length=((hard.x-c.x)*c.normal.x+(hard.y-c.reach-c.height)*c.normal.y+(hard.z-c.z)*c.normal.z)/denominator;
       c.wheel.length=Math.max(c.wheel.rest-c.wheel.bump,Math.min(c.wheel.rest+c.wheel.droop,length));
       c.wheel.contact=length<c.wheel.rest+c.wheel.droop;
       if(c.wheel.contact){
         c.wheel.contactNormal.copy(c.normal);
-        c.wheel.contactPoint.copy(hard).addScaledVector(c.down,length);c.wheel.contactPoint.y-=c.wheel.radius-.012;
+        c.wheel.contactPoint.copy(hard).addScaledVector(c.down,length);c.wheel.contactPoint.y-=c.reach-.012;
       }
       c.wheel.supportHeight=c.height;c.wheel.supportX=hard.x;c.wheel.supportZ=hard.z;
     }
