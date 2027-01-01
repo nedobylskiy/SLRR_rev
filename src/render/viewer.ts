@@ -797,6 +797,8 @@ export class Viewer {
   }
   private bakedLightmaps = { value: 0 };
   private staticMapShadows = new StaticMapShadows();
+  /** A 4096² static shadow map by day; costs 64 MiB instead of 16. */
+  setDetailedStaticShadows(detailed:boolean){this.staticMapShadows.setDetailed(detailed);}
   private staticMapRoot?: THREE.Group;
   setBakedLightmapsEnabled(enabled: boolean) {
     this.bakedLightmaps.value = this.staticMapShadows.enabled.value = enabled ? 1 : 0;
@@ -987,8 +989,13 @@ export class Viewer {
       this.lighting.updateSun(this.sunLight, this.camera.position);
       if (this.sunFlare) this.sunFlare.position.copy(this.camera.position)
         .addScaledVector(this.lighting.direction, 500);
+      this.profiler.beginGpu();
+      // Bake BEFORE camera culling: the cache outlives this view, so casters behind the camera (the stream's
+      // shadow reserve) belong in it. With them in, turning the camera never needs a re-bake.
+      this.profiler.measure('Static shadow bake CPU', () => this.graphicsDiagnostics.pass('Static bake',()=>this.staticMapShadows.update(this.renderer,this.staticMapRoot,
+        this.camera.position,this.lighting.direction,this.mapStream?.shadowRevision??0,now)));
       // The observer shows primary-camera culling; only the explicit resident
-      // inspection switch bypasses it. Keep the filter active for ALL passes.
+      // inspection switch bypasses it. Keep the filter active for all camera passes.
       if(!(this.inspection.enabled&&this.inspectResident))
         this.profiler.measure('Scene visibility CPU',()=>{
           const range=this.mapStream?this.mapStreamRange:Infinity;
@@ -999,12 +1006,9 @@ export class Viewer {
       // Pedestrians load lazily; tracking an already tracked mount is a map lookup.
       if(this.pedestrianCrowd)for(const mount of this.pedestrianCrowd.mounts)this.vehicleLod.track(mount,1,{skinned:true});
       this.profiler.measure('Vehicle LOD CPU',()=>this.vehicleLod.update(this.camera.position,this.lodReachDistance));
-      this.profiler.beginGpu();
       this.inspection.helpers.visible=false;
       if(this.mapRoadDebug)this.mapRoadDebug.root.visible=false;
       try {
-        this.profiler.measure('Static shadow bake CPU', () => this.graphicsDiagnostics.pass('Static bake',()=>this.staticMapShadows.update(this.renderer,this.staticMapRoot,
-          this.camera.position,this.lighting.direction,(this.mapStream?.shadowRevision??0)+(this.mapStream?.revision??0),now)));
         this.profiler.measure('Reflections CPU', () => this.graphicsDiagnostics.pass('Reflections',()=>this.vehicleReflections.update(this.renderer, this.scene,
           this.camera.position, [...this.proxies.values()], now)));
       } finally {this.inspection.helpers.visible=this.inspection.enabled&&!this.worldEditRestore;if(this.mapRoadDebug)this.mapRoadDebug.root.visible=true;}

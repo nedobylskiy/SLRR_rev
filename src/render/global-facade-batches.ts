@@ -13,6 +13,9 @@ interface Pending {contributions:Map<InstancedMesh,FacadeContribution>;material:
 export class GlobalFacadeBatches {
   readonly meshes:InstancedMesh[]=[];
   readonly sources=new Set<InstancedMesh>();
+  /** Changes when a batch enters or leaves the shadow range, whatever the camera looks at. */
+  shadowRevision=0;
+  private shadowed=new Set<InstancedMesh>();
   sourceCopies=0;triangles=0;geometryBytes=0;skippedSources=0;
   constructor(private readonly parent:Group,sources:FacadeSource[],vertexLimit=250000,totalVertexLimit=4000000,readonly cellSize=256){
     const pending=new Map<string,Pending>(),color=new Color();let totalVertices=0;
@@ -67,7 +70,8 @@ export class GlobalFacadeBatches {
       const box=mesh.geometry.boundingBox!;
       const distance=focus?Math.hypot(Math.max(box.min.x-focus.x,0,focus.x-box.max.x),Math.max(box.min.z-focus.z,0,focus.z-box.max.z)):Infinity;
       const primary=(!frustum||frustum.intersectsBox(box))&&(!focus||distance<=range);
-      const visible=primary||shadowRange>0&&distance<=shadowRange;
+      const shadow=shadowRange>0&&distance<=shadowRange,visible=primary||shadow;
+      if(shadow!==this.shadowed.has(mesh)){if(shadow)this.shadowed.add(mesh);else this.shadowed.delete(mesh);this.shadowRevision++;}
       if(mesh.visible!==visible||mesh.userData.streamAuxiliary!==!primary){changed=true;onChange?.(mesh);}
       mesh.userData.streamAuxiliary=!primary;
       if(mesh.visible!==visible)changed=true;mesh.visible=visible;
@@ -75,6 +79,6 @@ export class GlobalFacadeBatches {
     return changed;
   }
   get visibleBatches(){return this.meshes.filter(m=>m.visible&&!m.userData.streamAuxiliary).length;}
-  dispose(){for(const mesh of this.meshes){mesh.removeFromParent();mesh.geometry.dispose();mesh.dispose();}this.meshes.length=0;
+  dispose(){for(const mesh of this.meshes){mesh.removeFromParent();mesh.geometry.dispose();mesh.dispose();}this.meshes.length=0;this.shadowed.clear();
     for(const source of this.sources)delete source.userData.globalFacadeSource;this.sources.clear();}
 }

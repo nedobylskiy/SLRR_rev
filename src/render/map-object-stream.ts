@@ -496,7 +496,11 @@ export class MapObjectStream {
     profile.add('scan_queue_remaining_count',this.scanQueue.size);profile.add('draw_queue_remaining_count',this.drawQueue.size);
     if(this.hasPendingWork)profile.add('budget_yields_count');
     profile.end("draw_batches_ms",stamp);stamp=profile.start();
-    if(!continuation&&this.globalFacades&&(viewChanged||this.dirty)&&this.globalFacades.update(view&&!this.inspectResident?this.frustum:undefined,camera,this.shadowRange,this.markOcclusion,this.inspectResident?Infinity:this.distance))this.revision++;
+    if(!continuation&&this.globalFacades&&(viewChanged||this.dirty)){
+      const shadows=this.globalFacades.shadowRevision;
+      if(this.globalFacades.update(view&&!this.inspectResident?this.frustum:undefined,camera,this.shadowRange,this.markOcclusion,this.inspectResident?Infinity:this.distance))this.revision++;
+      if(this.globalFacades.shadowRevision!==shadows)this.shadowRevision++;
+    }
     profile.end("global_facades_ms",stamp);
   }
 

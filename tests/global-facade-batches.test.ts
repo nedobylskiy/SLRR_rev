@@ -37,6 +37,9 @@ test('global batch frustum checks preserve off-screen shadow casters without cha
   const parent=new Group(),a=source(new Texture()),batch=new GlobalFacadeBatches(parent,[{mesh:a,placements:[placement(100)]}]);
   const camera=new PerspectiveCamera(60,1,.1,500);camera.updateMatrixWorld();const frustum=new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
   batch.update(frustum,new Vector3(100,0,0),30);assert.equal(batch.meshes[0].visible,true);assert.equal(batch.meshes[0].userData.streamAuxiliary,true);assert.equal(batch.visibleBatches,0);
+  const entered=batch.shadowRevision;assert.equal(entered,1,'entering the shadow range is reported');
+  batch.update(undefined,new Vector3(100,0,0),30);assert.equal(batch.shadowRevision,entered,'looking at a reserve batch does not invalidate the bake');
+  batch.update(frustum,new Vector3(900,0,0),30);assert.equal(batch.shadowRevision,entered+1);
   batch.update(frustum);assert.equal(batch.meshes[0].parent,null);batch.update();assert.equal(batch.visibleBatches,1);batch.dispose();
 });
 

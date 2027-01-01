@@ -8,6 +8,14 @@ export class StaticMapShadows {
   readonly hard = {value:0};
   readonly texel = {value:1/2048};
   private nightResolution=false;
+  private detailed=false;
+  /** By day the map spans 320 m. At 2048 a texel is 16 cm, as wide as a lamp post, whose shadow then breaks into
+   * dashes; 4096 (64 MiB) resolves it. Night spans half as much and is fine enough already. */
+  private get resolution(){return this.nightResolution?3072:this.detailed?4096:2048;}
+  setDetailed(detailed:boolean){
+    if(detailed===this.detailed)return;
+    this.detailed=detailed;this.texel.value=1/this.resolution;this.revision=-1;
+  }
 
   setNightQuality(night:boolean){
     if(night===this.nightResolution)return;
@@ -15,7 +23,7 @@ export class StaticMapShadows {
     const radius=night?80:160;
     Object.assign(this.camera,{left:-radius,right:radius,top:radius,bottom:-radius});
     this.camera.updateProjectionMatrix();
-    this.texel.value=1/(night?3072:2048);
+    this.texel.value=1/this.resolution;
     // Keep the previous projection until a new capture succeeds.
     this.revision=-1;
   }
@@ -118,13 +126,12 @@ if (slrrStaticEnabled > 0.5 && slrrStaticAvailable > 0.5) {
   update(renderer: WebGLRenderer, root: Group | undefined, focus: Vector3, direction: Vector3, revision: number, now: number) {
     if (!this.enabled.value || !root || !root.children.length) return;
     const moved = !this.focus || this.focus.distanceToSquared(focus)>40*40;
-    const resized = !!this.target && this.target.width !== (this.nightResolution?3072:2048);
+    const resolution = this.resolution, resized = !!this.target && this.target.width !== resolution;
     const turned = this.direction.distanceToSquared(direction)>1e-5;
     if (!moved && !turned && !resized && this.revision===revision) return;
     // Streaming changes the revision almost every second while driving; each re-bake draws the whole static map
     // into the 2048² target (+3–6 ms GPU on that frame). Newly streamed casters can wait a few seconds.
     if (this.available.value && now-this.updated<STREAM_REBAKE_MS && !moved && !turned && !resized) return;
-    const resolution=this.nightResolution?3072:2048;
     if (!this.target || resized) {
       this.target?.dispose();
       this.available.value = 0;
@@ -136,6 +143,13 @@ if (slrrStaticEnabled > 0.5 && slrrStaticAvailable > 0.5) {
     }
     this.camera.position.copy(focus).addScaledVector(direction,350);
     this.camera.lookAt(focus);this.camera.updateMatrixWorld(true);
+    // Step by whole texels, so thin casters rasterize the same way in every bake instead of crawling.
+    const step=(this.camera.right-this.camera.left)/resolution;
+    for(const column of [0,1]){
+      const axis=new Vector3().setFromMatrixColumn(this.camera.matrixWorld,column),along=this.camera.position.dot(axis);
+      this.camera.position.addScaledVector(axis,Math.round(along/step)*step-along);
+    }
+    this.camera.updateMatrixWorld(true);
     const projection = new Matrix4().set(0.5,0,0,0.5, 0,0.5,0,0.5, 0,0,0.5,0.5, 0,0,0,1)
       .multiply(this.camera.projectionMatrix).multiply(this.camera.matrixWorldInverse);
     const parent = root.parent, target = renderer.getRenderTarget(), clear = renderer.getClearColor(new Color());
