@@ -29,7 +29,7 @@ test('sleeping parked render publishes its body skin after placement without a p
   }
   let groundReady=false;
   const terrain=Object.assign(new TestTerrain(),{faces:0,placementHeight:()=>groundReady?0:-1000});
-  const races=new Map(),viewer={generation:0,mapRoadSource:{terrain,collision:{}},scriptTimeOfDay:()=>0,
+  const races=new Map(),viewer={generation:0,mapRoadSource:{terrain,collision:{}},timeOfDay:()=>0,
     javaRaces:races,vehiclePhysics:client,profiler:{record(){}},proxies,pairVehicle:()=>({car:vehicle,positions:(part:unknown)=>samples.get(part)}),syncWorldVisuals:()=>{
       for(const [part,group]of proxies)if(!group.userData.panelViewOwnsTransform){group.matrix.copy(modelMatrix(part.matrix()));group.matrixWorldNeedsUpdate=true;}
     }};
